@@ -2,7 +2,7 @@
 
 Schlanker PDF-Reader und -Editor für Windows – als Ersatz für Adobe Acrobat für die Alltagsaufgaben.
 
-## Funktionen (Version 1)
+## Funktionen
 
 - **Anzeigen**: PDFs öffnen (auch passwortgeschützte), fortlaufend scrollen, Seitenleiste mit Vorschaubildern,
   Zoom (Strg + Mausrad, Strg+1 ganze Seite, Strg+2 Seitenbreite), zuletzt geöffnete Dateien, Datei per Drag & Drop öffnen.
@@ -14,10 +14,16 @@ Schlanker PDF-Reader und -Editor für Windows – als Ersatz für Adobe Acrobat 
   per Drag & Drop umsortieren. Alles mit **Rückgängig** (Strg+Z).
 - **Aufteilen**: markierte Seiten oder einen Bereich wie `1-3, 5` als neue PDF speichern (Strg+E) oder das ganze
   Dokument in Einzelseiten aufteilen.
-- **Unterschrift** (Strg+U): ein Bild deiner Unterschrift (PNG) wird einmal gewählt und gemerkt. Es erscheint auf der
-  aktuellen Seite, lässt sich verschieben und über die blaue Ecke vergrößern; **Enter** setzt es fest ein.
-  Ein weißer Hintergrund (z. B. bei einem Foto auf Papier) wird auf Wunsch automatisch entfernt.
-  Danach mit Strg+S bzw. Strg+Umschalt+S speichern.
+- **Formulare ausfüllen**: vorhandene Formularfelder sind blau hinterlegt – einfach hineinklicken.
+  Textfelder, Kontrollkästchen, Optionsfelder und Auswahllisten; **Tab** springt zum nächsten Feld.
+- **Text und Symbole** (Menü *Ausfüllen*): Text überall auf der Seite (Strg+T), Haken (Strg+K),
+  Kreuz (Strg+Umschalt+K), Punkt und Kreis. Werkzeug wählen, auf die Seite klicken – fertig.
+- **Unterschrift** (Strg+U): ein Bild deiner Unterschrift (PNG) wird einmal gewählt und gemerkt. Es hängt als
+  Vorschau am Mauszeiger, ein Klick setzt es. Ein weißer Hintergrund (z. B. bei einem Foto auf Papier) wird auf
+  Wunsch automatisch entfernt.
+- Alles, was du setzt (Text, Symbole, Unterschrift), bleibt verschiebbar, über die blaue Ecke größenveränderbar
+  und mit **Entf** löschbar, bis du **Fertig** klickst, **Enter** drückst oder speicherst. Danach mit Strg+S
+  bzw. Strg+Umschalt+S speichern.
 
 Hinweis: Die Unterschrift ist ein eingefügtes Bild, keine kryptografische digitale Signatur.
 
@@ -42,7 +48,7 @@ Python · PySide6 (Qt) für die Oberfläche · PyMuPDF für alles rund um PDF ·
 
 ```
 pdfreader/core.py     PDF-Funktionen ohne Oberfläche (getestet)
-pdfreader/viewer.py   Seitenanzeige und verschiebbare Unterschrift
+pdfreader/viewer.py   Seitenanzeige, Formularfelder, platzierbare Texte/Symbole/Unterschrift
 pdfreader/app.py      Hauptfenster, Menüs, Aktionen
 pdfreader/dialogs.py  Dialoge (Zusammenstellen, Seitenbereich)
 tests/                pytest-Tests

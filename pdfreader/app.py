@@ -7,11 +7,13 @@ from pathlib import Path
 
 import pymupdf as fitz
 from PySide6.QtCore import QSettings, QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QIcon, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -29,6 +31,7 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate,
     QStyleOptionViewItem,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -41,6 +44,9 @@ APP_NAME = "PDF-Reader"
 THUMB_WIDTH = 110
 UNDO_LIMIT = 25
 SIG_FILTER = "Bilder (*.png *.jpg *.jpeg *.bmp *.webp);;PNG (*.png);;Alle Dateien (*.*)"
+FILL_COLORS = [("Schwarz", "#000000"), ("Blau", "#0b3d91"), ("Rot", "#c5221f")]
+TOOL_LABELS = {"text": "T  Text", "check": "✓  Haken", "cross": "✗  Kreuz", "dot": "●  Punkt",
+               "circle": "◯  Kreis", "signature": "✍  Unterschrift"}
 
 
 class _ThumbDelegate(QStyledItemDelegate):
@@ -81,12 +87,17 @@ class MainWindow(QMainWindow):
         self.dirty = False
         self._undo: list[bytes] = []
         self._thumb_queue: list[int] = []
-        self._sig_bytes: bytes | None = None
+        self._committing = False
 
         self.view = PdfView(self)
         self.view.currentPageChanged.connect(self._on_page_changed)
         self.view.zoomChanged.connect(self._on_zoom_changed)
         self.view.filesDropped.connect(self._on_files_dropped)
+        self.view.fieldChanged.connect(self._on_field_changed)
+        self.view.signatureFieldClicked.connect(self._on_signature_field)
+        self.view.toolChanged.connect(self._on_tool_changed)
+        self.view.overlaysChanged.connect(self._on_overlays_changed)
+        self.view.finishRequested.connect(self.finish_fill)
 
         self.thumbs = ThumbList(self)
         self.thumbs.itemClicked.connect(lambda it: self.view.go_to_page(self.thumbs.row(it)))
@@ -97,13 +108,14 @@ class MainWindow(QMainWindow):
         self._thumb_timer.setInterval(0)
         self._thumb_timer.timeout.connect(self._render_thumb_batch)
 
-        self.sig_bar = self._build_signature_bar()
+        self._build_actions()
+        self.fill_bar = self._build_fill_bar()
 
         right = QWidget()
         rl = QVBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(0)
-        rl.addWidget(self.sig_bar)
+        rl.addWidget(self.fill_bar)
         rl.addWidget(self.view, 1)
 
         splitter = QSplitter(self)
@@ -113,7 +125,6 @@ class MainWindow(QMainWindow):
         splitter.setSizes([THUMB_WIDTH + 70, 900])
         self.setCentralWidget(splitter)
 
-        self._build_actions()
         self._build_status()
         self._update_ui()
 
@@ -159,8 +170,37 @@ class MainWindow(QMainWindow):
         self.a_undo = A("Rückgängig", self.undo, QKeySequence.StandardKey.Undo)
 
         self.a_sign = A("Unterschrift einfügen", self.start_signature, "Ctrl+U",
-                        "Unterschrift (PNG) auf die Seite setzen")
+                        "Unterschrift wählen und per Klick auf die Seite setzen")
         self.a_sign_choose = A("Unterschrift-Bild wählen …", self.choose_signature)
+
+        # Ausfüllen: Werkzeuge für Text und Symbole
+        self.tool_actions: dict[str, QAction] = {}
+        tips = {"text": "Text an beliebiger Stelle schreiben (auf die Seite klicken)",
+                "check": "Haken setzen (auf die Seite klicken)",
+                "cross": "Kreuz setzen (auf die Seite klicken)",
+                "dot": "Punkt setzen (auf die Seite klicken)",
+                "circle": "Kreis setzen, z. B. um etwas einzukreisen",
+                "signature": "Unterschrift per Klick auf die Seite setzen"}
+        keys = {"text": "Ctrl+T", "check": "Ctrl+K", "cross": "Ctrl+Shift+K"}
+        names = {"text": "Text einfügen", **{k: f"{v} setzen" for k, v in core.SYMBOLS.items()}}
+        for tool in self.view.TOOLS:
+            if tool == "signature":
+                continue
+            a = A(names[tool], lambda checked=False, t=tool: self.toggle_tool(t), keys.get(tool), tips[tool])
+            a.setCheckable(True)
+            a.setIconText(TOOL_LABELS[tool])
+            self.tool_actions[tool] = a
+        self.a_sign.setCheckable(True)
+        self.tool_actions["signature"] = self.a_sign
+        self.a_fill_done = A("Ausfüllen abschließen", self.finish_fill, None,
+                             "Platzierte Texte und Symbole fest in die PDF übernehmen")
+        self.a_highlight = A("Formularfelder hervorheben", self.view.set_highlight_fields)
+        self.a_highlight.setCheckable(True)
+        self.a_highlight.setChecked(self.settings.value("highlight_fields", True, type=bool))
+        self.a_highlight.toggled.connect(lambda on: self.settings.setValue("highlight_fields", on))
+        self.view.set_highlight_fields(self.a_highlight.isChecked())
+        self.a_next_field = A("Nächstes Formularfeld", lambda: self._jump_field(1), None,
+                              "Zum nächsten ausfüllbaren Feld springen")
 
         self.a_zoom_in = A("Vergrößern", self.view.zoom_in, QKeySequence.StandardKey.ZoomIn)
         self.a_zoom_out = A("Verkleinern", self.view.zoom_out, QKeySequence.StandardKey.ZoomOut)
@@ -198,6 +238,13 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addActions([self.a_extract, self.a_split])
 
+        m = mb.addMenu("Aus&füllen")
+        m.addActions([self.tool_actions[t] for t in self.view.TOOLS if t != "signature"])
+        m.addSeparator()
+        m.addAction(self.a_fill_done)
+        m.addSeparator()
+        m.addActions([self.a_next_field, self.a_highlight])
+
         m = mb.addMenu("&Unterschrift")
         m.addActions([self.a_sign, self.a_sign_choose])
 
@@ -220,6 +267,7 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         tb.addActions([self.a_rot_l, self.a_rot_r, self.a_undo])
         tb.addSeparator()
+        tb.addActions([self.tool_actions["text"], self.tool_actions["check"], self.tool_actions["cross"]])
         tb.addAction(self.a_sign)
         tb.addSeparator()
         tb.addActions([self.a_zoom_out, self.a_zoom_in, self.a_fit_w])
@@ -228,7 +276,7 @@ class MainWindow(QMainWindow):
                               self.a_delete_range, self.a_extract, self.a_split, self.a_rot_l,
                               self.a_rot_r, self.a_sign, self.a_zoom_in, self.a_zoom_out, self.a_fit_w,
                               self.a_fit_p, self.a_100, self.a_prev, self.a_next, self.a_first,
-                              self.a_last]
+                              self.a_last, self.a_next_field, *self.tool_actions.values(), self.a_fill_done]
 
     def _build_status(self):
         sb = self.statusBar()
@@ -244,39 +292,70 @@ class MainWindow(QMainWindow):
         sb.addPermanentWidget(self.page_total)
         sb.addPermanentWidget(self.zoom_label)
 
-    def _build_signature_bar(self) -> QFrame:
+    def _build_fill_bar(self) -> QFrame:
         bar = QFrame(self)
-        bar.setObjectName("sigbar")
-        bar.setStyleSheet("#sigbar { background: #e8f0fe; border-bottom: 1px solid #aecbfa; }")
-        lay = QHBoxLayout(bar)
-        lay.setContentsMargins(10, 6, 10, 6)
-        lbl = QLabel("<b>Unterschrift platzieren:</b> Bild verschieben, an der blauen Ecke ziehen "
-                     "für die Größe. Mit <b>Enter</b> fest einfügen, <b>Esc</b> bricht ab.")
-        lbl.setWordWrap(True)
+        bar.setObjectName("fillbar")
+        bar.setStyleSheet("#fillbar { background: #e6f4ea; border-bottom: 1px solid #a8dab5; }")
+        outer = QVBoxLayout(bar)
+        outer.setContentsMargins(10, 4, 10, 4)
+        outer.setSpacing(2)
+        lay = QHBoxLayout()
+        outer.addLayout(lay)
+        self.fill_buttons: dict[str, QToolButton] = {}
+        for tool in self.view.TOOLS:
+            b = QToolButton(bar)
+            b.setDefaultAction(self.tool_actions[tool])
+            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+            lay.addWidget(b)
+            self.fill_buttons[tool] = b
+        lay.addStretch(1)
+        row2 = QHBoxLayout()
+        outer.addLayout(row2)
+        row2.addWidget(QLabel("Größe:"))
+        self.fill_size = QDoubleSpinBox(bar)
+        self.fill_size.setRange(4, 72)
+        self.fill_size.setDecimals(0)
+        self.fill_size.setSuffix(" pt")
+        self.fill_size.valueChanged.connect(self._fill_size_changed)
+        row2.addWidget(self.fill_size)
+        row2.addWidget(QLabel("Farbe:"))
+        self.fill_color = QComboBox(bar)
+        for name, hexcol in FILL_COLORS:
+            self.fill_color.addItem(name, hexcol)
+        self.fill_color.setCurrentIndex(max(0, self.fill_color.findData(
+            self.settings.value("fill_color", FILL_COLORS[0][1]))))
+        self.fill_color.currentIndexChanged.connect(self._fill_color_changed)
+        row2.addWidget(self.fill_color)
         self.sig_white = QCheckBox("Weißen Hintergrund entfernen")
         self.sig_white.setChecked(self.settings.value("sig_remove_white", True, type=bool))
         self.sig_white.toggled.connect(self._sig_white_toggled)
-        other = QPushButton("Anderes Bild …")
-        other.clicked.connect(self.choose_signature)
-        ok = QPushButton("Einfügen")
-        ok.setDefault(True)
-        ok.clicked.connect(self.apply_signature)
-        cancel = QPushButton("Abbrechen")
-        cancel.clicked.connect(self.cancel_signature)
-        lay.addWidget(lbl, 1)
-        lay.addWidget(self.sig_white)
-        lay.addWidget(other)
-        lay.addWidget(ok)
-        lay.addWidget(cancel)
+        self.sig_other = QPushButton("Anderes Bild …")
+        self.sig_other.clicked.connect(self.choose_signature)
+        row2.addWidget(self.sig_white)
+        row2.addWidget(self.sig_other)
+        done = QPushButton("Fertig")
+        done.setToolTip("Alles fest in die PDF übernehmen")
+        done.clicked.connect(self.finish_fill)
+        discard = QPushButton("Verwerfen")
+        discard.setToolTip("Noch nicht übernommene Texte und Symbole entfernen")
+        discard.clicked.connect(self.discard_fill)
+        lay.addWidget(done)
+        lay.addWidget(discard)
+        self.fill_hint = QLabel()
+        self.fill_hint.setWordWrap(True)
+        self.fill_hint.setStyleSheet("color: #3c4043")
+        self.fill_hint.setMinimumWidth(200)
+        row2.addSpacing(10)
+        row2.addWidget(self.fill_hint, 1)
         bar.hide()
+        self.view.signature_width = float(self.settings.value("sig_width", 160))
+        self.fill_size.blockSignals(True)
+        self.fill_size.setValue(self.view.text_size)
+        self.fill_size.blockSignals(False)
 
-        self._sc_enter = [QShortcut(QKeySequence(k), self) for k in ("Return", "Enter")]
-        for sc in self._sc_enter:
-            sc.activated.connect(self.apply_signature)
-        self._sc_esc = QShortcut(QKeySequence("Escape"), self)
-        self._sc_esc.activated.connect(self.cancel_signature)
-        for sc in self._sc_enter + [self._sc_esc]:
-            sc.setEnabled(False)
+        self.view.text_size = float(self.settings.value("text_size", 11))
+        self.view.symbol_size = float(self.settings.value("symbol_size", 12))
+        self.view.fill_color = QColor(self.fill_color.currentData())
         return bar
 
     # ================================================================== Zustand
@@ -310,7 +389,7 @@ class MainWindow(QMainWindow):
         self.zoom_label.setText(f"{round(z * 100)} %")
 
     def _set_document(self, doc: fitz.Document | None, path: Path | None, dirty=False):
-        self.cancel_signature()
+        self.view.set_tool(None)
         if self.doc is not None and self.doc is not doc:
             self.doc.close()
         self.doc = doc
@@ -322,6 +401,11 @@ class MainWindow(QMainWindow):
         if doc is not None:
             QTimer.singleShot(0, self.view.fit_width)
         self._update_ui()
+        n_fields = len(self.view.editable_field_indices())
+        if n_fields:
+            self.statusBar().showMessage(
+                f"Dieses Dokument hat {n_fields} ausfüllbare Felder – einfach hineinklicken. "
+                "Tab springt zum nächsten Feld.", 10000)
 
     def _changed(self, pages: list[int] | None = None):
         """Nach jeder Bearbeitung aufrufen."""
@@ -335,13 +419,22 @@ class MainWindow(QMainWindow):
         self._update_ui()
 
     def _push_undo(self):
+        # Noch schwebende Texte/Symbole zuerst fest übernehmen, damit sie nicht verloren gehen
+        if not self._committing and self.view.overlays:
+            self.commit_overlays()
         self._undo.append(core.snapshot(self.doc))
         del self._undo[:-UNDO_LIMIT]
 
     def undo(self):
-        if not self._undo or self.doc is None:
+        if self.doc is None:
             return
-        self.cancel_signature()
+        if self.view.editing_text():
+            return  # Strg+Z gehört dann zum Textfeld
+        if self.view.remove_last_overlay():
+            return
+        if not self._undo:
+            return
+        self.view.close_editor(False)
         old = self.doc
         self.doc = core.restore(self._undo.pop())
         old.close()
@@ -406,6 +499,8 @@ class MainWindow(QMainWindow):
     # ================================================================== Datei
     def _ask_save_changes(self) -> bool:
         """True = weitermachen, False = abbrechen."""
+        if self.doc is not None:
+            self.view.close_editor(True)
         if not self.dirty or self.doc is None:
             return True
         r = QMessageBox.question(
@@ -475,6 +570,8 @@ class MainWindow(QMainWindow):
         return self._save_to(Path(path))
 
     def _save_to(self, path: Path) -> bool:
+        self.view.close_editor(True)
+        self.commit_overlays()
         try:
             core.save_pdf(self.doc, path)
         except Exception as e:  # noqa: BLE001
@@ -482,6 +579,7 @@ class MainWindow(QMainWindow):
             return False
         self.path = path
         self.dirty = False
+        self.view.reload_fields()  # Speichern nummeriert PDF-Objekte neu
         self._remember_dir(path)
         self._add_recent(path)
         self._update_ui()
@@ -585,6 +683,10 @@ class MainWindow(QMainWindow):
     def delete_selected(self):
         if self.doc is None:
             return
+        if self.view.editing_text() or self.view.editor_widget() is not None:
+            return  # Entf gehört dann zum Eingabefeld
+        if self.view.remove_selected_overlays():
+            return
         pages = self._target_pages()
         self._delete(pages)
 
@@ -666,75 +768,202 @@ class MainWindow(QMainWindow):
             self._error("Unterschrift-Bild konnte nicht gelesen werden.", e)
             return None
 
-    def choose_signature(self):
-        start = self.settings.value("signature_path", "") or self._last_dir()
-        path, _ = QFileDialog.getOpenFileName(self, "Unterschrift-Bild wählen", start, SIG_FILTER)
-        if not path:
-            return
-        self.settings.setValue("signature_path", path)
-        if self.doc is not None:
-            self.start_signature()
-
-    def start_signature(self):
-        if self.doc is None:
-            return
+    def _ensure_signature(self, ask: bool = True) -> bool:
+        """Unterschrift-Bild laden; beim ersten Mal nach der Datei fragen."""
         data = self._load_signature_bytes()
-        if data is None:
+        if data is None and ask:
             QMessageBox.information(self, APP_NAME,
                                     "Bitte einmalig ein Bild deiner Unterschrift wählen (am besten PNG "
                                     "mit transparentem oder weißem Hintergrund). Es wird für das nächste "
                                     "Mal gespeichert.")
             path, _ = QFileDialog.getOpenFileName(self, "Unterschrift-Bild wählen", self._last_dir(), SIG_FILTER)
             if not path:
-                return
+                return False
             self.settings.setValue("signature_path", path)
             data = self._load_signature_bytes()
-            if data is None:
-                return
-        width = float(self.settings.value("sig_width", 160))
-        # Bisherige Position beibehalten, wenn nur das Bild/der Hintergrund gewechselt wird
-        prev = self.view._signature_page_rect()
-        self.view.start_signature(data, width)
-        if prev is not None:
-            page, rect = prev
-            pm = self.view.signature.pixmap()
-            rect.y1 = rect.y0 + rect.width * pm.height() / max(1, pm.width())
-            self.view._place_signature(page, rect)
-        self.sig_bar.show()
-        for sc in self._sc_enter + [self._sc_esc]:
-            sc.setEnabled(True)
-        self.view.setFocus()
+        self.view.set_signature_image(data)
+        return data is not None
+
+    def choose_signature(self):
+        start = self.settings.value("signature_path", "") or self._last_dir()
+        path, _ = QFileDialog.getOpenFileName(self, "Unterschrift-Bild wählen", start, SIG_FILTER)
+        if not path:
+            return
+        self.settings.setValue("signature_path", path)
+        if self._ensure_signature(ask=False) and self.doc is not None and not self.view.overlays:
+            self.view.set_tool("signature")
+
+    def start_signature(self):
+        """Unterschrift-Werkzeug: Vorschau hängt am Mauszeiger, ein Klick setzt sie."""
+        if self.doc is None:
+            self.a_sign.setChecked(False)
+            return
+        if self.view.tool == "signature":
+            self.view.set_tool(None)
+            return
+        if not self._ensure_signature():
+            self.a_sign.setChecked(False)
+            return
+        self.view.set_tool("signature")
 
     def _sig_white_toggled(self, checked: bool):
         self.settings.setValue("sig_remove_white", checked)
-        if self.view.signature is not None:
-            self.start_signature()
+        if self.settings.value("signature_path", ""):
+            self._ensure_signature(ask=False)
 
-    def apply_signature(self):
-        if self.view.signature is None or self.doc is None:
-            return
-        page, rect, data = self.view.take_signature()
-        self._end_signature_mode()
-        self.settings.setValue("sig_width", rect.width)
+    def _on_signature_field(self, page: int, rect: fitz.Rect):
+        """Klick auf ein Unterschriftsfeld: Unterschrift direkt dort einpassen."""
+        if self._ensure_signature():
+            self.view.add_signature_in(page, rect)
+
+    # ================================================================== Formulare & Ausfüllen
+    def _on_field_changed(self, page: int, xref: int, value):
         self._push_undo()
         try:
-            core.stamp_image(self.doc, page, rect, data)
+            core.set_field_value(self.doc, page, xref, value)
         except Exception as e:  # noqa: BLE001
             self._undo.pop()
-            self._error("Unterschrift konnte nicht eingefügt werden.", e)
+            self._error("Das Feld konnte nicht ausgefüllt werden.", e)
             return
+        self.view.reload_fields()
         self._changed([page])
-        self.statusBar().showMessage(
-            f"Unterschrift auf Seite {page + 1} eingefügt. Speichern mit Strg+S oder Strg+Umschalt+S.", 8000)
 
-    def cancel_signature(self):
-        self.view.cancel_signature()
-        self._end_signature_mode()
+    def _jump_field(self, step: int):
+        idx = self.view.editable_field_indices()
+        if not idx:
+            self.statusBar().showMessage("Dieses Dokument hat keine ausfüllbaren Felder.", 4000)
+            return
+        cur = self.view._editor_index
+        if cur in idx:
+            self.view.close_editor(True, move=step)
+            return
+        page = self.view.current_page()
+        nxt = next((i for i in idx if self.view.fields[i].page >= page), idx[0])
+        self.view.go_to_page(self.view.fields[nxt].page)
+        self.view.activate_field(nxt)
 
-    def _end_signature_mode(self):
-        self.sig_bar.hide()
-        for sc in self._sc_enter + [self._sc_esc]:
-            sc.setEnabled(False)
+    def toggle_tool(self, tool: str):
+        if self.doc is None:
+            return
+        self.view.set_tool(None if self.view.tool == tool else tool)
+
+    def _on_tool_changed(self, tool):
+        for t, a in self.tool_actions.items():
+            a.setChecked(t == tool)
+        is_sig = tool == "signature"
+        self.sig_white.setVisible(is_sig or self._has_pending_signature())
+        self.sig_other.setVisible(is_sig or self._has_pending_signature())
+        self.fill_size.setEnabled(not is_sig)
+        self.fill_color.setEnabled(not is_sig)
+        if is_sig:
+            self.fill_hint.setText("Die Unterschrift hängt am Mauszeiger – mit einem <b>Klick</b> setzen. "
+                                   "Danach lässt sie sich verschieben und an der blauen Ecke vergrößern. "
+                                   "<b>Esc</b> bricht ab.")
+        elif tool == "text":
+            self.fill_size.blockSignals(True)
+            self.fill_size.setValue(self.view.text_size)
+            self.fill_size.blockSignals(False)
+            self.fill_hint.setText("Auf die Seite klicken und schreiben. Doppelklick bearbeitet, "
+                                   "Ziehen verschiebt, <b>Entf</b> löscht.")
+        elif tool is not None:
+            self.fill_size.blockSignals(True)
+            self.fill_size.setValue(self.view.symbol_size)
+            self.fill_size.blockSignals(False)
+            self.fill_hint.setText(f"Auf die Seite klicken, um einen {core.SYMBOLS[tool]} zu setzen. "
+                                   "Ziehen verschiebt, blaue Ecke ändert die Größe, <b>Entf</b> löscht.")
+        else:
+            self.fill_hint.setText("Elemente lassen sich noch verschieben, an der blauen Ecke in der Größe "
+                                   "ändern und mit <b>Entf</b> löschen. <b>Fertig</b> (oder Speichern) "
+                                   "übernimmt alles fest in die PDF.")
+        self._update_fill_bar()
+        if tool is not None:
+            self.view.setFocus()
+
+    def _has_pending_signature(self) -> bool:
+        from .viewer import SignatureItem
+        return any(isinstance(it, SignatureItem) for it in self.view.overlays)
+
+    def _on_overlays_changed(self, count: int):
+        if count:
+            self.dirty = True
+        self._on_tool_changed(self.view.tool)
+        self._update_ui()
+
+    def _update_fill_bar(self):
+        self.fill_bar.setVisible(self.view.tool is not None or bool(self.view.overlays))
+
+    def _fill_size_changed(self, value: float):
+        """Größe gilt für neue Elemente des Werkzeugs und für markierte Elemente."""
+        from .viewer import SymbolItem, TextBoxItem
+        sel = self.view.selected_overlays()
+        texts = [it for it in sel if isinstance(it, TextBoxItem)]
+        syms = [it for it in sel if isinstance(it, SymbolItem)]
+        if self.view.tool == "text" or (texts and not syms):
+            self.view.text_size = value
+            self.settings.setValue("text_size", value)
+        else:
+            self.view.symbol_size = value
+            self.settings.setValue("symbol_size", value)
+        for it in texts:
+            it.set_font_size(value)
+        for it in syms:
+            it.set_size_pt(value, value * it.h_pt / max(1e-6, it.w_pt))
+        self.view._remove_ghost()
+
+    def _fill_color_changed(self, _index: int):
+        from .viewer import SymbolItem, TextBoxItem
+        col = QColor(self.fill_color.currentData())
+        self.view.fill_color = col
+        self.settings.setValue("fill_color", col.name())
+        for it in self.view.selected_overlays():
+            if isinstance(it, TextBoxItem):
+                it.setDefaultTextColor(col)
+            elif isinstance(it, SymbolItem):
+                it.color = QColor(col)
+                it.update()
+        self.view._remove_ghost()
+
+    def commit_overlays(self) -> bool:
+        """Platzierte Texte und Symbole fest in die PDF schreiben (ein Rückgängig-Schritt)."""
+        if self.doc is None or not self.view.overlays:
+            return False
+        items = self.view.take_overlays()
+        if not items:
+            return False
+        self._committing = True
+        try:
+            self._push_undo()
+        finally:
+            self._committing = False
+        pages = set()
+        try:
+            for it in items:
+                if it["type"] == "image":
+                    core.stamp_image(self.doc, it["page"], it["rect"], it["data"])
+                    self.settings.setValue("sig_width", it["rect"].width)
+                    self.view.signature_width = it["rect"].width
+                elif it["type"] == "text":
+                    core.insert_text_box(self.doc, it["page"], it["top_left"], it["text"], it["size"],
+                                         it["color"], it["ascent"], it["line_height"])
+                else:
+                    core.draw_symbol(self.doc, it["page"], it["kind"], it["rect"], it["color"])
+                pages.add(it["page"])
+        except Exception as e:  # noqa: BLE001
+            self._error("Texte/Symbole konnten nicht eingefügt werden.", e)
+        self._changed(sorted(pages))
+        return True
+
+    def finish_fill(self):
+        self.view.set_tool(None)
+        if self.commit_overlays():
+            self.statusBar().showMessage("Fest in die PDF übernommen. Speichern mit Strg+S oder "
+                                         "Strg+Umschalt+S.", 8000)
+        self._update_fill_bar()
+
+    def discard_fill(self):
+        self.view.clear_overlays()
+        self.view.set_tool(None)
+        self._update_fill_bar()
 
     # ================================================================== Sonstiges
     def _error(self, text: str, exc: Exception | None = None):
