@@ -63,6 +63,21 @@ def test_open_sign_save(win, qapp, tmp_path, monkeypatch):
     item = view.overlays[0]
     _, r = view._scene_rect_to_page(item.sceneBoundingRect())
     assert abs((r.x0 + r.x1) / 2 - 200) < 2 and abs((r.y0 + r.y1) / 2 - 300) < 2
+    # Auch ein transparenter Punkt der Box (nicht die Linie selbst) trifft die Unterschrift
+    from PIL import Image
+    im = Image.new("RGBA", (200, 100), (255, 255, 255, 255))
+    for x in range(0, 30):
+        for y in range(0, 30):
+            im.putpixel((x, y), (0, 0, 0, 255))
+            im.putpixel((199 - x, 99 - y), (0, 0, 0, 255))
+    im.save(tmp_path / "diag.png")
+    view.set_signature_image(appmod.core.load_signature(tmp_path / "diag.png", True))
+    br = item.sceneBoundingRect()
+    corner = view.mapFromScene(br.right() - 4, br.top() + 4)  # rechts oben: transparent
+    view.scene().clearSelection()
+    assert view.itemAt(corner) is item
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=corner)
+    assert item.isSelected() and len(view.overlays) == 1
     # Danach verschieben und vergrößern
     view._place_overlay(item, 0, fitz.Point(300, 700))
     item.set_width_pt(250)

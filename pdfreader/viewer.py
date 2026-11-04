@@ -82,6 +82,8 @@ class SignatureItem(QGraphicsPixmapItem):
             | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
         )
         self.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        # Ganze Box anklickbar, auch dort, wo das Bild transparent ist (weißer Hintergrund entfernt)
+        self.setShapeMode(QGraphicsPixmapItem.ShapeMode.BoundingRectShape)
         self.setCursor(QCursor(Qt.CursorShape.SizeAllCursor))
         self.setZValue(100)
         self.handle = _ResizeHandle(self)
@@ -1016,7 +1018,10 @@ class PdfView(QGraphicsView):
                                    size=it.font_size, color=(c.redF(), c.greenF(), c.blueF()),
                                    ascent=ascent, line_height=line_h))
             elif isinstance(it, SignatureItem):
-                state = self._scene_rect_to_page(it.sceneBoundingRect())
+                # exakte Bildfläche (sceneBoundingRect enthält einen Halbpixel-Rand)
+                z = it.zoom
+                state = self._scene_rect_to_page(QRectF(it.scenePos().x(), it.scenePos().y(),
+                                                        it.width_pt * z, it.width_pt * it.aspect() * z))
                 if state is None:
                     continue
                 result.append(dict(type="image", page=state[0], rect=state[1], data=it.image_bytes))
