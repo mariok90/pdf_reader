@@ -10,6 +10,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
+## [1.1.0] - 2026-11-04
+
 ### Neu
 - **Formulare ausfüllen**: vorhandene PDF-Formularfelder sind hervorgehoben und lassen sich direkt
   anklicken – Textfelder (auch mehrzeilig), Kontrollkästchen, Optionsfelder und Auswahllisten.
@@ -47,5 +49,6 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
   weißer Hintergrund wird auf Wunsch entfernt.
 - Windows-EXE und ZIP werden automatisch über GitHub Releases bereitgestellt.
 
-[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.0.0...HEAD
+[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.1.0
 [1.0.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.0.0
