@@ -1,0 +1,48 @@
+# PDF-Reader (privat)
+
+Schlanker PDF-Reader und -Editor für Windows – als Ersatz für Adobe Acrobat für die Alltagsaufgaben.
+
+## Funktionen (Version 1)
+
+- **Anzeigen**: PDFs öffnen (auch passwortgeschützte), fortlaufend scrollen, Seitenleiste mit Vorschaubildern,
+  Zoom (Strg + Mausrad, Strg+1 ganze Seite, Strg+2 Seitenbreite), zuletzt geöffnete Dateien, Datei per Drag & Drop öffnen.
+- **Neue PDF zusammenstellen** (Strg+M): beliebig viele PDFs und Bilder (PNG, JPG, BMP, TIFF, WebP …) in einer
+  frei sortierbaren Liste zu einer neuen PDF zusammenführen. Bilder werden auf Wunsch auf A4 eingepasst,
+  Handyfotos automatisch richtig gedreht.
+- **Dateien einfügen** (Strg+I): PDFs/Bilder hinter der aktuellen Seite in das offene Dokument einfügen.
+- **Seiten bearbeiten**: Seiten in der Seitenleiste markieren (Strg/Umschalt-Klick) und löschen (Entf), drehen,
+  per Drag & Drop umsortieren. Alles mit **Rückgängig** (Strg+Z).
+- **Aufteilen**: markierte Seiten oder einen Bereich wie `1-3, 5` als neue PDF speichern (Strg+E) oder das ganze
+  Dokument in Einzelseiten aufteilen.
+- **Unterschrift** (Strg+U): ein Bild deiner Unterschrift (PNG) wird einmal gewählt und gemerkt. Es erscheint auf der
+  aktuellen Seite, lässt sich verschieben und über die blaue Ecke vergrößern; **Enter** setzt es fest ein.
+  Ein weißer Hintergrund (z. B. bei einem Foto auf Papier) wird auf Wunsch automatisch entfernt.
+  Danach mit Strg+S bzw. Strg+Umschalt+S speichern.
+
+Hinweis: Die Unterschrift ist ein eingefügtes Bild, keine kryptografische digitale Signatur.
+
+## Starten
+
+1. Einmalig **Python 3.10 oder neuer** installieren: <https://www.python.org/downloads/>
+   (beim Installieren „Add python.exe to PATH“ anhaken).
+2. Doppelklick auf **`start.bat`**. Beim ersten Start werden die Bibliotheken installiert (1–2 Minuten),
+   danach startet das Programm sofort.
+
+Optional: **`build_exe.bat`** erzeugt `dist\PDFReader\PDFReader.exe`, die ohne Python läuft. Diese EXE kann man
+in Windows unter *Öffnen mit → Andere App auswählen* als Standardprogramm für PDFs festlegen.
+
+## Technik
+
+Python · PySide6 (Qt) für die Oberfläche · PyMuPDF für alles rund um PDF · Pillow für Bilder.
+
+```
+pdfreader/core.py     PDF-Funktionen ohne Oberfläche (getestet)
+pdfreader/viewer.py   Seitenanzeige und verschiebbare Unterschrift
+pdfreader/app.py      Hauptfenster, Menüs, Aktionen
+pdfreader/dialogs.py  Dialoge (Zusammenstellen, Seitenbereich)
+tests/                pytest-Tests
+```
+
+Tests: `python -m pytest -q`
+
+Lizenzhinweis: PyMuPDF steht unter AGPL – für private Nutzung unproblematisch.
