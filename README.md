@@ -23,6 +23,11 @@ Hinweis: Die Unterschrift ist ein eingefügtes Bild, keine kryptografische digit
 
 ## Starten
 
+**Am einfachsten:** unter [Releases](https://github.com/mariok90/pdf_reader/releases) die neueste `PDFReader-vX.Y.Z.exe` herunterladen und starten.
+
+**Oder aus dem Quellcode:**
+
+
 1. Einmalig **Python 3.10 oder neuer** installieren: <https://www.python.org/downloads/>
    (beim Installieren „Add python.exe to PATH“ anhaken).
 2. Doppelklick auf **`start.bat`**. Beim ersten Start werden die Bibliotheken installiert (1–2 Minuten),
@@ -46,3 +51,8 @@ tests/                pytest-Tests
 Tests: `python -m pytest -q`
 
 Lizenzhinweis: PyMuPDF steht unter AGPL – für private Nutzung unproblematisch.
+
+## Neue Version veröffentlichen
+
+Version in `pdfreader/__init__.py` erhöhen, committen und ein Tag pushen, z. B.
+`git tag v1.0.1 && git push origin v1.0.1`. GitHub Actions baut dann die EXE und legt das Release an.
