@@ -54,5 +54,6 @@ Lizenzhinweis: PyMuPDF steht unter AGPL – für private Nutzung unproblematisch
 
 ## Neue Version veröffentlichen
 
-Version in `pdfreader/__init__.py` erhöhen, committen und ein Tag pushen, z. B.
-`git tag v1.0.1 && git push origin v1.0.1`. GitHub Actions baut dann die EXE und legt das Release an.
+Version in `pdfreader/__init__.py` erhöhen und committen. Dann auf GitHub unter
+*Actions → Windows-EXE bauen → Run workflow* die Version eintragen (z. B. `v1.0.1`) und starten.
+Alternativ ein Tag `v1.0.1` pushen. GitHub Actions baut dann die EXE und legt das Release an.

@@ -4,6 +4,14 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version für ein neues Release, z. B. v1.0.1 (leer lassen = nur bauen)"
+        required: false
+        default: ""
+
+env:
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
 
 permissions:
   contents: write
@@ -27,7 +35,7 @@ jobs:
       - name: Dateien für den Download vorbereiten
         shell: pwsh
         run: |
-          $v = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev" }
+          $v = if ($env:RELEASE_TAG) { $env:RELEASE_TAG } else { "dev" }
           New-Item -ItemType Directory -Force release | Out-Null
           Compress-Archive -Path dist/PDFReader -DestinationPath "release/PDFReader-$v-windows.zip"
           Copy-Item dist-onefile/PDFReader.exe "release/PDFReader-$v.exe"
@@ -39,13 +47,13 @@ jobs:
           path: release/*
 
       - name: GitHub-Release erstellen
-        if: github.ref_type == 'tag'
+        if: env.RELEASE_TAG != ''
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" release/* \
-            --title "PDF-Reader $GITHUB_REF_NAME" \
-            --notes "**Download:** \`PDFReader-$GITHUB_REF_NAME.exe\` ist eine einzelne Datei, einfach herunterladen und starten. Die ZIP-Datei enthält dieselbe App als Ordner, sie startet etwas schneller.
+          gh release create "$RELEASE_TAG" release/* --target "$GITHUB_SHA" \
+            --title "PDF-Reader $RELEASE_TAG" \
+            --notes "**Download:** \`PDFReader-$RELEASE_TAG.exe\` ist eine einzelne Datei, einfach herunterladen und starten. Die ZIP-Datei enthält dieselbe App als Ordner, sie startet etwas schneller.
 
           Beim ersten Start warnt Windows SmartScreen eventuell, weil die EXE nicht signiert ist: *Weitere Informationen → Trotzdem ausführen*."
