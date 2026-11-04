@@ -28,6 +28,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ### Behoben
 - Beim Zoomen verrutschte eine noch nicht eingefügte Unterschrift.
+- Die Werkzeugleiste zum Ausfüllen passt sich dem hellen bzw. dunklen Windows-Farbschema an
+  (vorher war sie im dunklen Modus kaum lesbar).
 
 ## [1.0.0] - 2026-11-04
 

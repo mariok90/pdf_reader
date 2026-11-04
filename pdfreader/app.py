@@ -6,7 +6,7 @@ import traceback
 from pathlib import Path
 
 import pymupdf as fitz
-from PySide6.QtCore import QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -295,7 +295,7 @@ class MainWindow(QMainWindow):
     def _build_fill_bar(self) -> QFrame:
         bar = QFrame(self)
         bar.setObjectName("fillbar")
-        bar.setStyleSheet("#fillbar { background: #e6f4ea; border-bottom: 1px solid #a8dab5; }")
+        self._style_fill_bar(bar)
         outer = QVBoxLayout(bar)
         outer.setContentsMargins(10, 4, 10, 4)
         outer.setSpacing(2)
@@ -343,7 +343,6 @@ class MainWindow(QMainWindow):
         lay.addWidget(discard)
         self.fill_hint = QLabel()
         self.fill_hint.setWordWrap(True)
-        self.fill_hint.setStyleSheet("color: #3c4043")
         self.fill_hint.setMinimumWidth(200)
         row2.addSpacing(10)
         row2.addWidget(self.fill_hint, 1)
@@ -357,6 +356,25 @@ class MainWindow(QMainWindow):
         self.view.symbol_size = float(self.settings.value("symbol_size", 12))
         self.view.fill_color = QColor(self.fill_color.currentData())
         return bar
+
+    @staticmethod
+    def _style_fill_bar(bar: QFrame) -> None:
+        """Hintergrund aus dem System-Farbschema ableiten (leicht in Akzentfarbe getönt),
+        damit die Leiste im hellen wie im dunklen Windows-Modus lesbar bleibt."""
+        pal = bar.palette()
+        base, accent = pal.window().color(), pal.highlight().color()
+
+        def mix(t: float) -> str:
+            return QColor.fromRgbF(base.redF() + (accent.redF() - base.redF()) * t,
+                                   base.greenF() + (accent.greenF() - base.greenF()) * t,
+                                   base.blueF() + (accent.blueF() - base.blueF()) * t).name()
+
+        bar.setStyleSheet(f"#fillbar {{ background: {mix(0.12)}; border-bottom: 1px solid {mix(0.45)}; }}")
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange and hasattr(self, "fill_bar"):
+            self._style_fill_bar(self.fill_bar)
 
     # ================================================================== Zustand
     def _update_ui(self):
