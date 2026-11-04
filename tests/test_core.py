@@ -145,3 +145,100 @@ def test_password(tmp_path):
     with pytest.raises(core.PasswordRequired):
         core.open_pdf(p, "falsch")
     assert core.open_pdf(p, "geheim").page_count == 1
+
+
+def make_form(path):
+    """PDF mit Textfeld, mehrzeiligem Feld, Kontrollkästchen, Optionsgruppe und Auswahlliste."""
+    doc = fitz.open()
+    page = doc.new_page()
+
+    def add(t, name, rect, **kw):
+        w = fitz.Widget()
+        w.field_type, w.field_name, w.rect = t, name, fitz.Rect(rect)
+        for k, v in kw.items():
+            setattr(w, k, v)
+        page.add_widget(w)
+
+    add(fitz.PDF_WIDGET_TYPE_TEXT, "Name", (100, 100, 300, 120))
+    add(fitz.PDF_WIDGET_TYPE_TEXT, "Bemerkung", (100, 140, 300, 200), field_flags=1 << 12)
+    add(fitz.PDF_WIDGET_TYPE_CHECKBOX, "Einverstanden", (100, 220, 114, 234))
+    add(fitz.PDF_WIDGET_TYPE_RADIOBUTTON, "Anrede", (100, 250, 114, 264), field_value=True)
+    add(fitz.PDF_WIDGET_TYPE_RADIOBUTTON, "Anrede", (150, 250, 164, 264), field_value=False)
+    add(fitz.PDF_WIDGET_TYPE_COMBOBOX, "Land", (100, 280, 250, 300), choice_values=["Deutschland", "Österreich"])
+    doc.save(path)
+    return path
+
+
+def test_form_fields_fill_and_save(tmp_path):
+    doc = core.open_pdf(make_form(tmp_path / "form.pdf"))
+    fields = core.form_fields(doc)
+    assert [f.kind for f in fields] == ["text", "text", "checkbox", "radio", "radio", "combo"]
+    name, note, check, r1, r2, land = fields
+    assert note.multiline and not name.multiline
+    assert land.options == ["Deutschland", "Österreich"]
+    assert r1.value is True and r2.value is False and check.value is False
+
+    core.set_field_value(doc, 0, name.xref, "Jürgen Weiß")
+    core.set_field_value(doc, 0, note.xref, "Zeile 1\nZeile 2")
+    core.set_field_value(doc, 0, check.xref, True)
+    core.set_field_value(doc, 0, r2.xref, True)
+    core.set_field_value(doc, 0, land.xref, "Österreich")
+    out = tmp_path / "ausgefuellt.pdf"
+    core.save_pdf(doc, out)
+
+    # Beim Speichern werden Objekte neu nummeriert, daher über die Reihenfolge vergleichen
+    values = [f.value for f in core.form_fields(core.open_pdf(out))]
+    assert values == ["Jürgen Weiß", "Zeile 1\nZeile 2", True, False, True, "Österreich"]
+    assert "Jürgen Weiß" in core.open_pdf(out)[0].get_text()
+
+    # Speichern nummeriert auch im offenen Dokument neu -> Felder neu lesen
+    check = core.form_fields(doc)[2]
+    core.set_field_value(doc, 0, check.xref, False)
+    assert core.form_fields(doc)[2].value is False
+
+
+def test_no_form_fields(tmp_path):
+    assert core.form_fields(core.open_pdf(make_pdf(tmp_path / "a.pdf", 1))) == []
+
+
+@pytest.mark.parametrize("rotation", [0, 90])
+def test_insert_text_box(tmp_path, rotation):
+    doc = core.open_pdf(make_pdf(tmp_path / "a.pdf", 1))
+    doc[0].set_rotation(rotation)
+    core.insert_text_box(doc, 0, (100, 200), "Grüße aus Köln – 5 €\nzweite Zeile", fontsize=12,
+                         color=(0, 0, 1))
+    out = tmp_path / "t.pdf"
+    core.save_pdf(doc, out)
+    page = core.open_pdf(out)[0]
+    text = page.get_text()
+    assert "Grüße aus Köln – 5 €" in text and "zweite Zeile" in text
+    # Position in Anzeige-Koordinaten prüfen
+    spans = [s for b in page.get_text("dict")["blocks"] for ln in b.get("lines", []) for s in ln["spans"]
+             if s["text"].startswith("Grüße")]
+    box = fitz.Rect(spans[0]["bbox"]) * page.rotation_matrix
+    box.normalize()
+    assert abs(box.x0 - 100) < 2 and 195 < box.y0 < 205
+    core.insert_text_box(doc, 0, (0, 0), "   ")  # leerer Text macht nichts
+
+
+def _ink_bbox(page, dpi_scale=2):
+    """Bereich mit dunklen Pixeln (in Anzeige-Koordinaten der Seite)."""
+    pix = page.get_pixmap(matrix=fitz.Matrix(dpi_scale, dpi_scale), alpha=False)
+    im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples).convert("L")
+    bbox = im.point(lambda v: 255 if v < 128 else 0).getbbox()
+    return fitz.Rect(bbox) / dpi_scale
+
+
+@pytest.mark.parametrize("kind", list(core.SYMBOLS))
+@pytest.mark.parametrize("rotation", [0, 90])
+def test_draw_symbol(kind, rotation):
+    doc = fitz.open()
+    page = doc.new_page()
+    page.set_rotation(rotation)
+    rect = fitz.Rect(200, 300, 220, 320)
+    core.draw_symbol(doc, 0, kind, rect)
+    ink = _ink_bbox(doc[0])
+    assert ink in rect + (-3, -3, 3, 3), (kind, ink)
+    assert ink.width > 8 and ink.height > 8
+    with pytest.raises(ValueError):
+        core.symbol_strokes("stern", rect)

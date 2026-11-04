@@ -8,6 +8,7 @@ import io
 import os
 import re
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Sequence
 
@@ -243,6 +244,194 @@ def stamp_image(doc: fitz.Document, page_index: int, rect: fitz.Rect | Sequence[
     r = fitz.Rect(rect) * page.derotation_matrix
     r.normalize()
     page.insert_image(r, stream=image_bytes, keep_proportion=True, rotate=page.rotation)
+
+
+# ====================================================================== Formulare
+FIELD_TEXT, FIELD_CHECKBOX, FIELD_RADIO, FIELD_COMBO, FIELD_LIST, FIELD_SIGNATURE = (
+    "text", "checkbox", "radio", "combo", "list", "signature")
+_FIELD_KINDS = {
+    fitz.PDF_WIDGET_TYPE_TEXT: FIELD_TEXT,
+    fitz.PDF_WIDGET_TYPE_CHECKBOX: FIELD_CHECKBOX,
+    fitz.PDF_WIDGET_TYPE_RADIOBUTTON: FIELD_RADIO,
+    fitz.PDF_WIDGET_TYPE_COMBOBOX: FIELD_COMBO,
+    fitz.PDF_WIDGET_TYPE_LISTBOX: FIELD_LIST,
+    fitz.PDF_WIDGET_TYPE_SIGNATURE: FIELD_SIGNATURE,
+}
+_FF_READ_ONLY = 1
+_FF_MULTILINE = 1 << 12
+_FF_COMBO_EDIT = 1 << 18
+
+
+@dataclass
+class FormField:
+    """Ein ausfüllbares Feld einer PDF (AcroForm-Widget)."""
+
+    page: int
+    xref: int
+    kind: str
+    name: str
+    value: str | bool
+    rect: fitz.Rect  # wie angezeigt (nach Seitendrehung), PDF-Punkte, Ursprung oben links
+    options: list[str] = field(default_factory=list)
+    multiline: bool = False
+    editable_choice: bool = False
+    read_only: bool = False
+    font_size: float = 0.0  # 0 = automatisch
+    max_len: int = 0
+
+
+def _field_from_widget(page_index: int, page: fitz.Page, w: fitz.Widget) -> FormField | None:
+    kind = _FIELD_KINDS.get(w.field_type)
+    if kind is None:
+        return None
+    flags = w.field_flags or 0
+    rect = fitz.Rect(w.rect) * page.rotation_matrix
+    rect.normalize()
+    if kind in (FIELD_CHECKBOX, FIELD_RADIO):
+        value: str | bool = w.field_value not in (None, "", False, "Off", "False")
+        # PyMuPDF liefert bei selbst erzeugten Radio-Feldern teils "False" als Ein-Zustand
+        if kind == FIELD_RADIO and w.field_value == "False":
+            value = (page.parent.xref_get_key(w.xref, "AS")[1] or "/Off") != "/Off"
+    else:
+        value = "" if w.field_value is None else str(w.field_value)
+    options = []
+    for opt in w.choice_values or []:
+        # Optionen können Paare (Exportwert, Anzeige) sein
+        options.append(str(opt[1] if isinstance(opt, (list, tuple)) and len(opt) > 1 else
+                           opt[0] if isinstance(opt, (list, tuple)) else opt))
+    return FormField(
+        page=page_index, xref=w.xref, kind=kind, name=w.field_name or "", value=value, rect=rect,
+        options=options, multiline=bool(flags & _FF_MULTILINE),
+        editable_choice=bool(flags & _FF_COMBO_EDIT), read_only=bool(flags & _FF_READ_ONLY),
+        font_size=float(w.text_fontsize or 0), max_len=int(w.text_maxlen or 0))
+
+
+def form_fields(doc: fitz.Document) -> list[FormField]:
+    """Alle Formularfelder, sortiert nach Seite und Lesereihenfolge (oben→unten, links→rechts)."""
+    result: list[FormField] = []
+    if not doc.is_pdf or not doc.is_form_pdf:
+        return result
+    for i in range(doc.page_count):
+        page = doc[i]
+        page_fields = [f for w in page.widgets() if (f := _field_from_widget(i, page, w))]
+        page_fields.sort(key=lambda f: (round(f.rect.y0 / 4), f.rect.x0))
+        result.extend(page_fields)
+    return result
+
+
+def set_field_value(doc: fitz.Document, page_index: int, xref: int, value: str | bool) -> None:
+    """Setzt den Wert eines Formularfelds und erzeugt dessen Darstellung neu.
+
+    Text/Auswahl: Zeichenkette. Kontrollkästchen/Optionsfeld: True/False.
+    Bei Optionsfeldern werden die anderen Knöpfe derselben Gruppe ausgeschaltet.
+    """
+    page = doc[page_index]
+    for w in page.widgets():
+        if w.xref != xref:
+            continue
+        if w.field_type == fitz.PDF_WIDGET_TYPE_CHECKBOX:
+            w.field_value = w.on_state() if value else "Off"
+            if w.field_value is True:  # kein benannter Ein-Zustand vorhanden
+                w.field_value = "Yes"
+        elif w.field_type == fitz.PDF_WIDGET_TYPE_RADIOBUTTON:
+            w.field_value = bool(value)
+        else:
+            w.field_value = "" if value is None else str(value)
+        w.update()
+        return
+    raise KeyError(f"Formularfeld {xref} auf Seite {page_index + 1} nicht gefunden")
+
+
+# ====================================================================== Text & Symbole
+TEXT_FONT_NAME = "FillHelv"
+TEXT_ASCENT = 0.905  # Anteil der Schriftgröße bis zur Grundlinie (wie Arial/Helvetica)
+TEXT_LINE_HEIGHT = 1.15
+
+
+def insert_text_box(doc: fitz.Document, page_index: int, top_left: fitz.Point | Sequence[float],
+                    text: str, fontsize: float = 11, color: Sequence[float] = (0, 0, 0),
+                    ascent: float = TEXT_ASCENT, line_height: float = TEXT_LINE_HEIGHT) -> None:
+    """Schreibt (mehrzeiligen) Text fest auf die Seite.
+
+    `top_left` ist die linke obere Ecke der ersten Zeile in Anzeige-Koordinaten (nach Seitendrehung).
+    Die Schrift (Helvetica-Nachbau) wird eingebettet, damit Umlaute, ß, €, „“ usw. funktionieren.
+    """
+    lines = text.rstrip("\n").split("\n")
+    if not text.strip():
+        return
+    page = doc[page_index]
+    page.insert_font(fontname=TEXT_FONT_NAME, fontbuffer=fitz.Font("helv").buffer)
+    x, y = fitz.Point(top_left)
+    for i, line in enumerate(lines):
+        if not line:
+            continue
+        origin = fitz.Point(x, y + fontsize * (ascent + i * line_height)) * page.derotation_matrix
+        page.insert_text(origin, line, fontname=TEXT_FONT_NAME, fontsize=fontsize, color=tuple(color),
+                         rotate=page.rotation)
+
+
+SYMBOLS = {  # Schlüssel -> Anzeigename
+    "check": "Haken",
+    "cross": "Kreuz",
+    "dot": "Punkt",
+    "circle": "Kreis",
+}
+
+
+@dataclass
+class SymbolStroke:
+    points: list[tuple[float, float]]
+    width: float = 0.0  # Linienstärke; 0 = gefüllte Fläche
+    ellipse: bool = False  # points = [links oben, rechts unten]
+
+
+def symbol_strokes(kind: str, rect: fitz.Rect | Sequence[float]) -> list[SymbolStroke]:
+    """Geometrie eines Symbols im Rechteck – genutzt für die Vorschau und für die PDF."""
+    r = fitz.Rect(rect)
+    w, h = r.width, r.height
+    m = min(w, h)
+
+    def P(fx, fy):
+        return (r.x0 + fx * w, r.y0 + fy * h)
+
+    if kind == "check":
+        return [SymbolStroke([P(0.1, 0.55), P(0.4, 0.85), P(0.92, 0.12)], width=max(0.8, m * 0.13))]
+    if kind == "cross":
+        lw = max(0.8, m * 0.12)
+        return [SymbolStroke([P(0.15, 0.15), P(0.85, 0.85)], width=lw),
+                SymbolStroke([P(0.85, 0.15), P(0.15, 0.85)], width=lw)]
+    if kind == "dot":
+        return [SymbolStroke([P(0.2, 0.2), P(0.8, 0.8)], width=0, ellipse=True)]
+    if kind == "circle":
+        lw = max(0.8, min(2.0, m * 0.06))
+        return [SymbolStroke([(r.x0 + lw / 2, r.y0 + lw / 2), (r.x1 - lw / 2, r.y1 - lw / 2)],
+                             width=lw, ellipse=True)]
+    raise ValueError(f"Unbekanntes Symbol: {kind}")
+
+
+def draw_symbol(doc: fitz.Document, page_index: int, kind: str, rect: fitz.Rect | Sequence[float],
+                color: Sequence[float] = (0, 0, 0)) -> None:
+    """Zeichnet ein Symbol (Haken, Kreuz, …) als Vektorgrafik fest auf die Seite.
+
+    `rect` in Anzeige-Koordinaten (nach Seitendrehung).
+    """
+    page = doc[page_index]
+    m = page.derotation_matrix
+    color = tuple(color)
+    shape = page.new_shape()
+    for st in symbol_strokes(kind, rect):
+        pts = [fitz.Point(p) * m for p in st.points]
+        if st.ellipse:
+            er = fitz.Rect(pts[0], pts[1])
+            er.normalize()
+            shape.draw_oval(er)
+        else:
+            shape.draw_polyline(pts)
+        if st.width:
+            shape.finish(color=color, width=st.width, lineCap=1, lineJoin=1, closePath=False)
+        else:
+            shape.finish(color=None, fill=color)
+    shape.commit()
 
 
 def save_pdf(doc: fitz.Document, path: str | os.PathLike) -> None:

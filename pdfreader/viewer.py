@@ -1,16 +1,35 @@
-"""Seitenanzeige (fortlaufend, mit Zoom) und das verschiebbare Unterschrift-Element."""
+"""Seitenanzeige (fortlaufend, mit Zoom), verschiebbare Unterschrift, Formularfelder,
+frei platzierbarer Text und Symbole."""
 from __future__ import annotations
 
 import pymupdf as fitz
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QCursor, QImage, QPainter, QPen, QPixmap
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QCursor,
+    QFont,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QTextOption,
+)
 from PySide6.QtWidgets import (
+    QComboBox,
     QGraphicsItem,
     QGraphicsPixmapItem,
+    QGraphicsProxyWidget,
     QGraphicsRectItem,
     QGraphicsScene,
+    QGraphicsTextItem,
     QGraphicsView,
+    QLineEdit,
+    QPlainTextEdit,
 )
+
+from . import core
 
 PAGE_GAP = 14
 MIN_ZOOM, MAX_ZOOM = 0.1, 8.0
@@ -27,7 +46,7 @@ class _ResizeHandle(QGraphicsRectItem):
 
     SIZE = 12
 
-    def __init__(self, parent: "SignatureItem"):
+    def __init__(self, parent: QGraphicsItem):
         s = self.SIZE
         super().__init__(-s / 2, -s / 2, s, s, parent)
         self.setBrush(QBrush(QColor("#1a73e8")))
@@ -40,50 +59,400 @@ class _ResizeHandle(QGraphicsRectItem):
         event.accept()
 
     def mouseMoveEvent(self, event):
-        parent: SignatureItem = self.parentItem()
-        top_left = parent.scenePos()
-        new_w = max(15.0, event.scenePos().x() - top_left.x())
-        parent.set_display_width(new_w)
+        self.parentItem().handle_dragged(event.scenePos())
         event.accept()
 
 
 class SignatureItem(QGraphicsPixmapItem):
-    """Bild der Unterschrift, das man verschieben und in der Größe ändern kann."""
+    """Bild der Unterschrift, das man verschieben und über die Ecke in der Größe ändern kann.
 
-    def __init__(self, image_bytes: bytes):
+    Die Breite wird in PDF-Punkten gespeichert, damit sie beim Zoomen erhalten bleibt.
+    """
+
+    kind = "signature"
+
+    def __init__(self, image_bytes: bytes, width_pt: float = 160, zoom: float = 1.0):
         img = QImage.fromData(image_bytes)
         super().__init__(QPixmap.fromImage(img))
         self.image_bytes = image_bytes
+        self.width_pt = width_pt
+        self.zoom = zoom
         self.setFlags(
             QGraphicsItem.GraphicsItemFlag.ItemIsMovable
             | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
         )
         self.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        # Ganze Box anklickbar, auch dort, wo das Bild transparent ist (weißer Hintergrund entfernt)
+        self.setShapeMode(QGraphicsPixmapItem.ShapeMode.BoundingRectShape)
         self.setCursor(QCursor(Qt.CursorShape.SizeAllCursor))
         self.setZValue(100)
         self.handle = _ResizeHandle(self)
+        self.handle.setVisible(False)
+        self._apply()
+
+    def aspect(self) -> float:
+        return self.pixmap().height() / max(1, self.pixmap().width())
+
+    def set_image(self, image_bytes: bytes) -> None:
+        self.image_bytes = image_bytes
+        self.setPixmap(QPixmap.fromImage(QImage.fromData(image_bytes)))
+        self._apply()
+
+    def _apply(self) -> None:
+        self.setScale(self.width_pt * self.zoom / max(1, self.pixmap().width()))
         self.handle.setPos(self.pixmap().width(), self.pixmap().height())
 
-    def set_display_width(self, width: float) -> None:
-        self.setScale(width / max(1, self.pixmap().width()))
+    def set_zoom(self, zoom: float) -> None:
+        self.zoom = zoom
+        self._apply()
 
-    def display_rect(self) -> QRectF:
-        return self.sceneBoundingRect()
+    def set_width_pt(self, width_pt: float) -> None:
+        self.width_pt = max(10.0, width_pt)
+        self._apply()
+
+    def handle_dragged(self, scene_pos: QPointF) -> None:
+        self.set_width_pt((scene_pos.x() - self.scenePos().x()) / self.zoom)
+
+    def itemChange(self, change, value):
+        if change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
+            self.handle.setVisible(bool(value))
+        return super().itemChange(change, value)
 
     def paint(self, painter: QPainter, option, widget=None):
         super().paint(painter, option, widget)
-        pen = QPen(QColor("#1a73e8"))
-        pen.setStyle(Qt.PenStyle.DashLine)
-        pen.setCosmetic(True)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRect(self.boundingRect())
+        if self.isSelected():
+            painter.setPen(_dashed_pen())
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(self.boundingRect())
+
+
+def _dashed_pen() -> QPen:
+    pen = QPen(QColor("#1a73e8"))
+    pen.setStyle(Qt.PenStyle.DashLine)
+    pen.setCosmetic(True)
+    return pen
+
+
+class SymbolItem(QGraphicsItem):
+    """Haken, Kreuz, Punkt oder Kreis – verschiebbar und über die Ecke größenveränderbar.
+
+    Lokale Koordinaten sind Bildschirm-Pixel; die Größe wird in PDF-Punkten gespeichert.
+    """
+
+    def __init__(self, kind: str, size_pt: tuple[float, float], color: QColor, zoom: float):
+        super().__init__()
+        self.kind = kind
+        self.w_pt, self.h_pt = size_pt
+        self.color = QColor(color)
+        self.zoom = zoom
+        self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+                      | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
+        self.setCursor(QCursor(Qt.CursorShape.SizeAllCursor))
+        self.setZValue(90)
+        self.handle = _ResizeHandle(self)
+        self.handle.setVisible(False)
+        self._update_handle()
+        self.setToolTip(core.SYMBOLS.get(kind, kind))
+
+    def boundingRect(self) -> QRectF:
+        return QRectF(0, 0, self.w_pt * self.zoom, self.h_pt * self.zoom)
+
+    def set_zoom(self, zoom: float) -> None:
+        self.prepareGeometryChange()
+        self.zoom = zoom
+        self._update_handle()
+
+    def set_size_pt(self, w: float, h: float) -> None:
+        self.prepareGeometryChange()
+        self.w_pt, self.h_pt = max(4.0, w), max(4.0, h)
+        self._update_handle()
+        self.update()
+
+    def _update_handle(self) -> None:
+        self.handle.setPos(self.w_pt * self.zoom, self.h_pt * self.zoom)
+
+    def handle_dragged(self, scene_pos: QPointF) -> None:
+        d = scene_pos - self.scenePos()
+        w, h = d.x() / self.zoom, d.y() / self.zoom
+        if self.kind != "circle":  # nur der Kreis darf oval werden
+            w = h = max(w, h)
+        self.set_size_pt(w, h)
+
+    def itemChange(self, change, value):
+        if change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
+            self.handle.setVisible(bool(value))
+        return super().itemChange(change, value)
+
+    def paint(self, painter: QPainter, option, widget=None):
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.scale(self.zoom, self.zoom)
+        for st in core.symbol_strokes(self.kind, fitz.Rect(0, 0, self.w_pt, self.h_pt)):
+            if st.width:
+                pen = QPen(self.color, st.width)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+            else:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(self.color)
+            if st.ellipse:
+                (x0, y0), (x1, y1) = st.points
+                painter.drawEllipse(QRectF(x0, y0, x1 - x0, y1 - y0))
+            else:
+                path = QPainterPath(QPointF(*st.points[0]))
+                for pt in st.points[1:]:
+                    path.lineTo(QPointF(*pt))
+                painter.drawPath(path)
+        painter.restore()
+        if self.isSelected():
+            painter.setPen(_dashed_pen())
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(self.boundingRect())
+
+
+class TextBoxItem(QGraphicsTextItem):
+    """Frei platzierbarer Text. Doppelklick bearbeitet, Ziehen verschiebt.
+
+    Lokale Koordinaten sind PDF-Punkte; die Zoomstufe wird über setScale umgesetzt,
+    damit die Vorschau genau der späteren PDF entspricht.
+    """
+
+    FONT_FAMILY = "Arial"
+
+    def __init__(self, view: "PdfView", font_size: float, color: QColor, zoom: float):
+        super().__init__()
+        self._view = view
+        self.font_size = font_size
+        font = QFont(self.FONT_FAMILY)
+        font.setStyleHint(QFont.StyleHint.SansSerif)
+        font.setPixelSize(max(1, round(font_size)))
+        self.setFont(font)
+        self.setDefaultTextColor(QColor(color))
+        self.document().setDocumentMargin(0)
+        opt = self.document().defaultTextOption()
+        opt.setWrapMode(QTextOption.WrapMode.NoWrap)
+        self.document().setDefaultTextOption(opt)
+        self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+                      | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
+                      | QGraphicsItem.GraphicsItemFlag.ItemIsFocusable)
+        self.setScale(zoom)
+        self.setZValue(90)
+        self.setCursor(QCursor(Qt.CursorShape.SizeAllCursor))
+        self.setToolTip("Doppelklick zum Bearbeiten, Ziehen zum Verschieben")
+
+    @property
+    def color(self) -> QColor:
+        return self.defaultTextColor()
+
+    def set_zoom(self, zoom: float) -> None:
+        self.setScale(zoom)
+
+    def set_font_size(self, size: float) -> None:
+        self.font_size = size
+        f = self.font()
+        f.setPixelSize(max(1, round(size)))
+        self.setFont(f)
+
+    def metrics(self) -> tuple[float, float]:
+        """(Grundlinie der 1. Zeile, Zeilenabstand) als Anteil der Schriftgröße."""
+        self.document().documentLayout()  # Layout erzwingen
+        block = self.document().firstBlock()
+        layout = block.layout()
+        if layout is None or layout.lineCount() == 0:
+            return core.TEXT_ASCENT, core.TEXT_LINE_HEIGHT
+        line = layout.lineAt(0)
+        size = max(1, round(self.font_size))
+        return line.ascent() / size, line.height() / size
+
+    def is_editing(self) -> bool:
+        return self.textInteractionFlags() != Qt.TextInteractionFlag.NoTextInteraction
+
+    def start_editing(self) -> None:
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextEditorInteraction)
+        self.setCursor(QCursor(Qt.CursorShape.IBeamCursor))
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
+        cur = self.textCursor()
+        cur.movePosition(cur.MoveOperation.End)
+        self.setTextCursor(cur)
+
+    def stop_editing(self) -> None:
+        if not self.is_editing():
+            return
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+        self.setCursor(QCursor(Qt.CursorShape.SizeAllCursor))
+        cur = self.textCursor()
+        cur.clearSelection()
+        self.setTextCursor(cur)
+        if not self.toPlainText().strip():
+            QTimer.singleShot(0, lambda: self._view.remove_overlay(self))
+
+    def mouseDoubleClickEvent(self, event):
+        if not self.is_editing():
+            self.start_editing()
+        super().mouseDoubleClickEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.clearFocus()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        if event.reason() != Qt.FocusReason.PopupFocusReason:
+            self.stop_editing()
+
+    def boundingRect(self) -> QRectF:
+        r = super().boundingRect()
+        if r.width() < self.font_size * 0.6:  # leerer Text: Platz für den Cursor lassen
+            r.setWidth(self.font_size * 0.6)
+        return r
+
+    def paint(self, painter: QPainter, option, widget=None):
+        super().paint(painter, option, widget)
+        if self.isSelected() or self.is_editing():
+            painter.setPen(_dashed_pen())
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(self.boundingRect())
+
+
+class FieldItem(QGraphicsRectItem):
+    """Halbtransparente Markierung über einem Formularfeld; ein Klick startet die Bearbeitung."""
+
+    FILL = QColor(26, 115, 232, 28)
+    FILL_HOVER = QColor(26, 115, 232, 60)
+
+    def __init__(self, view: "PdfView", index: int, f: core.FormField, rect: QRectF):
+        super().__init__(rect)
+        self._view = view
+        self.index = index
+        self.field = f
+        self.setPen(QPen(Qt.PenStyle.NoPen))
+        self.setBrush(self.FILL)
+        self.setZValue(50)
+        self.setAcceptHoverEvents(True)
+        text_like = f.kind in (core.FIELD_TEXT,)
+        self.setCursor(QCursor(Qt.CursorShape.IBeamCursor if text_like else Qt.CursorShape.PointingHandCursor))
+        if f.name:
+            self.setToolTip(f.name)
+
+    def set_highlight(self, on: bool) -> None:
+        self.setBrush(self.FILL if on else Qt.BrushStyle.NoBrush)
+
+    def hoverEnterEvent(self, event):
+        self.setBrush(self.FILL_HOVER)
+        super().hoverEnterEvent(event)
+
+    def hoverLeaveEvent(self, event):
+        self.set_highlight(self._view.highlight_fields)
+        super().hoverLeaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            self._view.activate_field(self.index)
+        else:
+            super().mousePressEvent(event)
+
+
+class _FieldLineEdit(QLineEdit):
+    def __init__(self, view: "PdfView"):
+        super().__init__()
+        self._view = view
+
+    def keyPressEvent(self, event):
+        k = event.key()
+        if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._view.close_editor(True)
+        elif k == Qt.Key.Key_Escape:
+            self._view.close_editor(False)
+        elif k == Qt.Key.Key_Tab:
+            self._view.close_editor(True, move=1)
+        elif k == Qt.Key.Key_Backtab:
+            self._view.close_editor(True, move=-1)
+        else:
+            super().keyPressEvent(event)
+
+    def focusNextPrevChild(self, nxt):  # Tab selbst behandeln
+        return False
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        if event.reason() != Qt.FocusReason.PopupFocusReason:
+            QTimer.singleShot(0, lambda: self._view.close_editor(True, editor=self))
+
+
+class _FieldTextEdit(QPlainTextEdit):
+    def __init__(self, view: "PdfView"):
+        super().__init__()
+        self._view = view
+        self.setTabChangesFocus(False)
+
+    def text(self) -> str:
+        return self.toPlainText()
+
+    def keyPressEvent(self, event):
+        k = event.key()
+        ctrl = event.modifiers() & Qt.KeyboardModifier.ControlModifier
+        if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and ctrl:
+            self._view.close_editor(True)
+        elif k == Qt.Key.Key_Escape:
+            self._view.close_editor(False)
+        elif k == Qt.Key.Key_Tab:
+            self._view.close_editor(True, move=1)
+        elif k == Qt.Key.Key_Backtab:
+            self._view.close_editor(True, move=-1)
+        else:
+            super().keyPressEvent(event)
+
+    def focusNextPrevChild(self, nxt):
+        return False
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        if event.reason() != Qt.FocusReason.PopupFocusReason:
+            QTimer.singleShot(0, lambda: self._view.close_editor(True, editor=self))
+
+
+class _FieldCombo(QComboBox):
+    def __init__(self, view: "PdfView"):
+        super().__init__()
+        self._view = view
+
+    def text(self) -> str:
+        return self.currentText()
+
+    def keyPressEvent(self, event):
+        k = event.key()
+        if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._view.close_editor(True)
+        elif k == Qt.Key.Key_Escape:
+            self._view.close_editor(False)
+        elif k == Qt.Key.Key_Tab:
+            self._view.close_editor(True, move=1)
+        else:
+            super().keyPressEvent(event)
+
+    def hidePopup(self):
+        super().hidePopup()
+        if not self.isEditable():
+            QTimer.singleShot(0, lambda: self._view.close_editor(True, editor=self))
 
 
 class PdfView(QGraphicsView):
     currentPageChanged = Signal(int)
     zoomChanged = Signal(float)
     filesDropped = Signal(list)
+    fieldChanged = Signal(int, int, object)  # Seite, xref, neuer Wert
+    signatureFieldClicked = Signal(int, object)  # Seite, fitz.Rect
+    toolChanged = Signal(object)  # None oder Werkzeugname
+    overlaysChanged = Signal(int)  # Anzahl noch nicht fest eingefügter Elemente
+    finishRequested = Signal()  # Enter: alles fest übernehmen
+
+    TOOLS = ("text", *core.SYMBOLS, "signature")
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -97,11 +466,29 @@ class PdfView(QGraphicsView):
 
         self.doc: fitz.Document | None = None
         self.zoom = 1.0
+        self._layout_zoom = 1.0
         self._bg_items: list[QGraphicsRectItem] = []
         self._pix_items: list[QGraphicsPixmapItem] = []
         self._rendered: list[float] = []  # Zoom, mit dem die Seite zuletzt gerendert wurde (0 = nicht)
         self._current = 0
-        self.signature: SignatureItem | None = None
+
+        # Formularfelder
+        self.fields: list[core.FormField] = []
+        self._field_items: list[FieldItem] = []
+        self.highlight_fields = True
+        self._editor_proxy: QGraphicsProxyWidget | None = None
+        self._editor_index = -1
+
+        # Frei platzierte Elemente (Text, Symbole), noch nicht fest in der PDF
+        self.overlays: list[QGraphicsItem] = []
+        self.tool: str | None = None
+        self.text_size = 11.0
+        self.symbol_size = 12.0
+        self.fill_color = QColor("#000000")
+        self.signature_bytes: bytes | None = None
+        self.signature_width = 160.0
+        self._ghost: QGraphicsItem | None = None  # Vorschau am Mauszeiger
+        self.viewport().setMouseTracking(True)
 
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
@@ -113,8 +500,10 @@ class PdfView(QGraphicsView):
     # ------------------------------------------------------------------ Dokument
     def set_document(self, doc: fitz.Document | None, keep_position: bool = False) -> None:
         page = self._current if keep_position else 0
-        self.cancel_signature()
+        self.close_editor(False)
+        self.clear_overlays()
         self.doc = doc
+        self.fields = core.form_fields(doc) if doc is not None else []
         self._layout()
         if doc is not None:
             self.go_to_page(min(page, doc.page_count - 1))
@@ -133,12 +522,16 @@ class PdfView(QGraphicsView):
             self._render_visible()
 
     def _layout(self) -> None:
-        sig_state = self._signature_page_rect()
+        self.close_editor(True)
+        self._remove_ghost()
+        ov_states = [self._scene_rect_to_page(it.sceneBoundingRect()) for it in self.overlays]
         scene = self.scene()
-        if self.signature is not None:
-            scene.removeItem(self.signature)
-        scene.clear()
+        for it in self.overlays:
+            scene.removeItem(it)
+        # Python-Verweise vor scene.clear() lösen, sonst können sie auf gelöschte Qt-Objekte zeigen
+        self._field_items = []
         self._bg_items, self._pix_items, self._rendered = [], [], []
+        scene.clear()
         if self.doc is None:
             scene.setSceneRect(QRectF())
             return
@@ -156,10 +549,13 @@ class PdfView(QGraphicsView):
             y += h + PAGE_GAP
             max_w = max(max_w, w)
         scene.setSceneRect(QRectF(-max_w / 2 - PAGE_GAP, 0, max_w + 2 * PAGE_GAP, y))
-        if self.signature is not None:
-            scene.addItem(self.signature)
-            if sig_state:
-                self._place_signature(*sig_state)
+        self._layout_zoom = self.zoom
+        for it, st in zip(self.overlays, ov_states):
+            scene.addItem(it)
+            it.set_zoom(self.zoom)
+            if st:
+                self._place_overlay(it, st[0], fitz.Point(st[1].x0, st[1].y0))
+        self._build_field_items()
         self._render_timer.start()
 
     def page_scene_rect(self, index: int) -> QRectF:
@@ -303,40 +699,10 @@ class PdfView(QGraphicsView):
         else:
             super().dropEvent(event)
 
-    # ------------------------------------------------------------------ Unterschrift
-    def start_signature(self, image_bytes: bytes, width_pt: float = 160) -> None:
-        """Legt die Unterschrift mittig in den sichtbaren Bereich der aktuellen Seite."""
-        self.cancel_signature()
-        if self.doc is None:
-            return
-        self.signature = SignatureItem(image_bytes)
-        self.scene().addItem(self.signature)
-        page = self._current
-        page_r = self.doc[page].rect
-        width_pt = min(width_pt, page_r.width * 0.6)
-        pm = self.signature.pixmap()
-        height_pt = width_pt * pm.height() / max(1, pm.width())
-        # Mittelpunkt des sichtbaren Teils der Seite in Seitenkoordinaten
-        vis = self._visible_scene_rect().intersected(self.page_scene_rect(page))
-        if vis.isEmpty():
-            vis = self.page_scene_rect(page)
-        top_left = self.page_scene_rect(page).topLeft()
-        cx = (vis.center().x() - top_left.x()) / self.zoom
-        cy = (vis.center().y() - top_left.y()) / self.zoom
-        self._place_signature(page, fitz.Rect(cx - width_pt / 2, cy - height_pt / 2,
-                                              cx + width_pt / 2, cy + height_pt / 2))
-        self.signature.setSelected(True)
-
-    def _place_signature(self, page: int, rect: fitz.Rect) -> None:
-        tl = self.page_scene_rect(page).topLeft()
-        self.signature.setPos(tl.x() + rect.x0 * self.zoom, tl.y() + rect.y0 * self.zoom)
-        self.signature.set_display_width(rect.width * self.zoom)
-
-    def _signature_page_rect(self) -> tuple[int, fitz.Rect] | None:
-        """Seite und Rechteck (in PDF-Punkten) der aktuell platzierten Unterschrift."""
-        if self.signature is None or not self._bg_items:
+    def _scene_rect_to_page(self, r: QRectF) -> tuple[int, fitz.Rect] | None:
+        """Szenen-Rechteck -> (Seite, Rechteck in PDF-Punkten der angezeigten Seite)."""
+        if not self._bg_items:
             return None
-        r = self.signature.display_rect()
         page = self.page_at(r.center())
         if page is None:
             # nächstgelegene Seite nehmen
@@ -344,20 +710,391 @@ class PdfView(QGraphicsView):
             page = min(range(len(self._bg_items)),
                        key=lambda i: abs(self._bg_items[i].rect().center().y() - cy))
         tl = self.page_scene_rect(page).topLeft()
-        z = self.zoom
+        z = self._layout_zoom  # Zoom, mit dem die Szene aufgebaut ist (kann gerade wechseln)
         return page, fitz.Rect((r.left() - tl.x()) / z, (r.top() - tl.y()) / z,
                                (r.right() - tl.x()) / z, (r.bottom() - tl.y()) / z)
 
-    def take_signature(self) -> tuple[int, fitz.Rect, bytes] | None:
-        state = self._signature_page_rect()
-        if state is None:
-            return None
-        data = self.signature.image_bytes
-        self.cancel_signature()
-        return state[0], state[1], data
+    # ------------------------------------------------------------------ Formularfelder
+    def _build_field_items(self) -> None:
+        self._field_items = []
+        if self.doc is None:
+            return
+        for i, f in enumerate(self.fields):
+            if f.read_only or f.page >= len(self._bg_items):
+                continue
+            tl = self.page_scene_rect(f.page).topLeft()
+            z = self.zoom
+            r = QRectF(tl.x() + f.rect.x0 * z, tl.y() + f.rect.y0 * z, f.rect.width * z, f.rect.height * z)
+            item = FieldItem(self, i, f, r)
+            item.set_highlight(self.highlight_fields)
+            self.scene().addItem(item)
+            self._field_items.append(item)
 
-    def cancel_signature(self) -> None:
-        if self.signature is not None:
-            if self.signature.scene() is not None:
-                self.scene().removeItem(self.signature)
-            self.signature = None
+    def reload_fields(self) -> None:
+        """Feldwerte neu aus dem Dokument lesen (nach einer Änderung)."""
+        for it in self._field_items:
+            if it.scene() is not None:
+                self.scene().removeItem(it)
+        self.fields = core.form_fields(self.doc) if self.doc is not None else []
+        if self._bg_items:
+            self._build_field_items()
+
+    def set_highlight_fields(self, on: bool) -> None:
+        self.highlight_fields = on
+        for it in self._field_items:
+            it.set_highlight(on)
+
+    def editable_field_indices(self) -> list[int]:
+        return [it.index for it in self._field_items]
+
+    def activate_field(self, index: int) -> None:
+        """Feld bearbeiten: Text/Auswahl öffnen einen Editor, Kästchen werden umgeschaltet."""
+        self.close_editor(True)
+        if not (0 <= index < len(self.fields)):
+            return
+        f = self.fields[index]
+        if f.kind in (core.FIELD_CHECKBOX, core.FIELD_RADIO):
+            self.fieldChanged.emit(f.page, f.xref, not f.value)
+        elif f.kind == core.FIELD_SIGNATURE:
+            self.signatureFieldClicked.emit(f.page, fitz.Rect(f.rect))
+        elif f.kind in (core.FIELD_TEXT, core.FIELD_COMBO, core.FIELD_LIST):
+            self._open_editor(index)
+
+    def _open_editor(self, index: int) -> None:
+        f = self.fields[index]
+        z = self.zoom
+        tl = self.page_scene_rect(f.page).topLeft()
+        rect = QRectF(tl.x() + f.rect.x0 * z, tl.y() + f.rect.y0 * z, f.rect.width * z, f.rect.height * z)
+        size = f.font_size or min(12.0, max(7.0, f.rect.height * 0.62))
+        font = QFont("Arial")
+        font.setPixelSize(max(6, round(size * z)))
+        if f.kind == core.FIELD_TEXT:
+            if f.multiline:
+                w = _FieldTextEdit(self)
+                w.setPlainText(str(f.value))
+            else:
+                w = _FieldLineEdit(self)
+                w.setText(str(f.value))
+                if f.max_len:
+                    w.setMaxLength(f.max_len)
+                w.selectAll()
+        else:
+            w = _FieldCombo(self)
+            w.addItems(f.options)
+            w.setEditable(f.editable_choice)
+            if f.value in f.options:
+                w.setCurrentIndex(f.options.index(f.value))
+            elif f.editable_choice:
+                w.setEditText(str(f.value))
+            else:
+                w.setCurrentIndex(-1)
+        w.setFont(font)
+        w.setStyleSheet("background: #ffffff; border: 2px solid #1a73e8; padding: 0px;")
+        proxy = self.scene().addWidget(w)
+        proxy.setZValue(200)
+        proxy.setMinimumSize(0, 0)
+        w.setMinimumSize(0, 0)
+        proxy.setGeometry(rect)
+        self._editor_proxy = proxy
+        self._editor_index = index
+        self.ensureVisible(rect, 40, 40)
+        self.setFocus()
+        proxy.setFocus()
+        w.setFocus()
+        if isinstance(w, _FieldCombo) and not w.isEditable():
+            QTimer.singleShot(0, w.showPopup)
+
+    def editor_widget(self):
+        return self._editor_proxy.widget() if self._editor_proxy is not None else None
+
+    def close_editor(self, commit: bool, move: int = 0, editor=None) -> None:
+        """Offenen Feld-Editor schließen. move=±1 öffnet danach das nächste/vorige Feld."""
+        proxy = self._editor_proxy
+        if proxy is None or (editor is not None and proxy.widget() is not editor):
+            return
+        index = self._editor_index
+        w = proxy.widget()
+        value = w.text()
+        self._editor_proxy = None
+        self._editor_index = -1
+        proxy.hide()
+        # Erst nach Rückkehr in die Ereignisschleife löschen (wir sind evtl. in einem Ereignis des Widgets)
+        QTimer.singleShot(0, lambda: self._dispose_proxy(proxy))
+        self.setFocus()
+        if commit and 0 <= index < len(self.fields):
+            f = self.fields[index]
+            if value != f.value:
+                self.fieldChanged.emit(f.page, f.xref, value)
+        if move:
+            order = [i for i in self.editable_field_indices()
+                     if self.fields[i].kind in (core.FIELD_TEXT, core.FIELD_COMBO, core.FIELD_LIST)]
+            if order:
+                pos = next((k for k, i in enumerate(order) if i >= index), len(order)) if move > 0 \
+                    else next((k for k in range(len(order) - 1, -1, -1) if order[k] <= index), -1)
+                if move > 0 and pos < len(order) and order[pos] == index:
+                    pos += 1
+                elif move < 0 and pos >= 0 and order[pos] == index:
+                    pos -= 1
+                nxt = order[pos % len(order)]
+                QTimer.singleShot(0, lambda: self.activate_field(nxt))
+
+    def _dispose_proxy(self, proxy: QGraphicsProxyWidget) -> None:
+        if proxy.scene() is not None:
+            proxy.scene().removeItem(proxy)
+        proxy.deleteLater()
+
+    # ------------------------------------------------------------------ Text & Symbole
+    def set_tool(self, tool: str | None) -> None:
+        if tool is not None and tool not in self.TOOLS:
+            raise ValueError(tool)
+        if tool == self.tool:
+            return
+        self.tool = tool
+        self._remove_ghost()
+        cursor = {None: Qt.CursorShape.ArrowCursor, "text": Qt.CursorShape.IBeamCursor}.get(
+            tool, Qt.CursorShape.CrossCursor)
+        self.viewport().setCursor(cursor)
+        self.toolChanged.emit(tool)
+
+    def _place_overlay(self, item: QGraphicsItem, page: int, top_left: fitz.Point) -> None:
+        tl = self.page_scene_rect(page).topLeft()
+        item.setPos(tl.x() + top_left.x * self.zoom, tl.y() + top_left.y * self.zoom)
+
+    def _make_item(self, tool: str) -> QGraphicsItem | None:
+        if tool == "signature":
+            if not self.signature_bytes:
+                return None
+            return SignatureItem(self.signature_bytes, self.signature_width, self.zoom)
+        if tool == "text":
+            return TextBoxItem(self, self.text_size, self.fill_color, self.zoom)
+        s = self.symbol_size
+        return SymbolItem(tool, (s, s), self.fill_color, self.zoom)
+
+    @staticmethod
+    def _click_offset(item: QGraphicsItem) -> fitz.Point:
+        """Versatz vom Klickpunkt zur linken oberen Ecke (PDF-Punkte): Element sitzt mittig am Klick,
+        Text mit der ersten Zeile auf Höhe des Klicks."""
+        if isinstance(item, SignatureItem):
+            return fitz.Point(-item.width_pt / 2, -item.width_pt * item.aspect() / 2)
+        if isinstance(item, TextBoxItem):
+            return fitz.Point(0, -item.font_size * 0.6)
+        return fitz.Point(-item.w_pt / 2, -item.h_pt / 2)
+
+    def add_overlay_at(self, page: int, point: fitz.Point, tool: str | None = None) -> QGraphicsItem | None:
+        """Neues Element mit dem Werkzeug an einen Punkt (PDF-Punkte der Seite) setzen."""
+        tool = tool or self.tool
+        if self.doc is None or tool is None:
+            return None
+        item = self._make_item(tool)
+        if item is None:
+            return None
+        self.scene().clearSelection()
+        self.scene().addItem(item)
+        self._place_overlay(item, page, point + self._click_offset(item))
+        self.overlays.append(item)
+        item.setSelected(True)
+        if isinstance(item, TextBoxItem):
+            self.setFocus()
+            item.start_editing()
+        self.overlaysChanged.emit(len(self.overlays))
+        return item
+
+    def add_signature_in(self, page: int, rect: fitz.Rect) -> QGraphicsItem | None:
+        """Unterschrift in ein Rechteck (z. B. Unterschriftsfeld) einpassen."""
+        if self.doc is None or not self.signature_bytes:
+            return None
+        item = SignatureItem(self.signature_bytes, 100, self.zoom)
+        a = item.aspect()
+        w = min(rect.width, rect.height / a) if a else rect.width
+        item.set_width_pt(w)
+        h = w * a
+        self.scene().clearSelection()
+        self.scene().addItem(item)
+        self._place_overlay(item, page, fitz.Point(rect.x0 + (rect.width - w) / 2, rect.y0 + (rect.height - h) / 2))
+        self.overlays.append(item)
+        item.setSelected(True)
+        self.overlaysChanged.emit(len(self.overlays))
+        return item
+
+    def set_signature_image(self, data: bytes | None) -> None:
+        """Bild für das Unterschrift-Werkzeug; noch nicht übernommene Unterschriften wechseln mit."""
+        self.signature_bytes = data
+        self._remove_ghost()
+        if data:
+            for it in self.overlays:
+                if isinstance(it, SignatureItem):
+                    it.set_image(data)
+
+    # Vorschau, die dem Mauszeiger folgt
+    def _remove_ghost(self) -> None:
+        if self._ghost is not None:
+            if self._ghost.scene() is not None:
+                self._ghost.scene().removeItem(self._ghost)
+            self._ghost = None
+
+    def _update_ghost(self, scene_pos: QPointF) -> None:
+        if not self.tool or self.tool == "text" or self.doc is None:
+            self._remove_ghost()
+            return
+        page = self.page_at(scene_pos)
+        if page is None:
+            if self._ghost is not None:
+                self._ghost.hide()
+            return
+        if self._ghost is None or getattr(self._ghost, "kind", None) != self.tool:
+            self._remove_ghost()
+            self._ghost = self._make_item(self.tool)
+            if self._ghost is None:
+                return
+            self._ghost.setOpacity(0.55)
+            self._ghost.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+            self._ghost.setAcceptHoverEvents(False)
+            self._ghost.setZValue(300)
+            self.scene().addItem(self._ghost)
+        offset = self._click_offset(self._ghost)
+        self._ghost.setPos(scene_pos.x() + offset.x * self.zoom, scene_pos.y() + offset.y * self.zoom)
+        self._ghost.show()
+
+    def leaveEvent(self, event):
+        if self._ghost is not None:
+            self._ghost.hide()
+        super().leaveEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.tool:
+            self._update_ghost(self.mapToScene(event.position().toPoint()))
+        super().mouseMoveEvent(event)
+
+    def remove_overlay(self, item: QGraphicsItem) -> None:
+        if item in self.overlays:
+            self.overlays.remove(item)
+            if item.scene() is not None:
+                self.scene().removeItem(item)
+            self.overlaysChanged.emit(len(self.overlays))
+
+    def remove_selected_overlays(self) -> bool:
+        sel = [it for it in self.overlays if it.isSelected()
+               and not (isinstance(it, TextBoxItem) and it.is_editing())]
+        for it in sel:
+            self.remove_overlay(it)
+        return bool(sel)
+
+    def remove_last_overlay(self) -> bool:
+        if not self.overlays:
+            return False
+        self.remove_overlay(self.overlays[-1])
+        return True
+
+    def clear_overlays(self) -> None:
+        had = bool(self.overlays)
+        for it in self.overlays:
+            if it.scene() is not None:
+                self.scene().removeItem(it)
+        self.overlays = []
+        if had:
+            self.overlaysChanged.emit(0)
+
+    def selected_overlays(self) -> list[QGraphicsItem]:
+        return [it for it in self.overlays if it.isSelected()]
+
+    def editing_text(self) -> bool:
+        return any(isinstance(it, TextBoxItem) and it.is_editing() for it in self.overlays)
+
+    def take_overlays(self) -> list[dict]:
+        """Alle platzierten Elemente als Beschreibung zurückgeben und aus der Ansicht entfernen."""
+        result = []
+        for it in list(self.overlays):
+            if isinstance(it, TextBoxItem):
+                text = it.toPlainText()
+                if not text.strip():
+                    continue
+                ascent, line_h = it.metrics()
+                state = self._scene_rect_to_page(it.sceneBoundingRect())
+                if state is None:
+                    continue
+                page, rect = state
+                c = it.color
+                result.append(dict(type="text", page=page, top_left=fitz.Point(rect.x0, rect.y0), text=text,
+                                   size=it.font_size, color=(c.redF(), c.greenF(), c.blueF()),
+                                   ascent=ascent, line_height=line_h))
+            elif isinstance(it, SignatureItem):
+                # exakte Bildfläche (sceneBoundingRect enthält einen Halbpixel-Rand)
+                z = it.zoom
+                state = self._scene_rect_to_page(QRectF(it.scenePos().x(), it.scenePos().y(),
+                                                        it.width_pt * z, it.width_pt * it.aspect() * z))
+                if state is None:
+                    continue
+                result.append(dict(type="image", page=state[0], rect=state[1], data=it.image_bytes))
+            else:
+                state = self._scene_rect_to_page(it.sceneBoundingRect())
+                if state is None:
+                    continue
+                page, rect = state
+                c = it.color
+                result.append(dict(type="symbol", page=page, kind=it.kind, rect=rect,
+                                   color=(c.redF(), c.greenF(), c.blueF())))
+        self.clear_overlays()
+        return result
+
+    # ------------------------------------------------------------------ Maus & Tastatur
+    def _is_own_item(self, item: QGraphicsItem | None) -> bool:
+        while item is not None:
+            if item in self.overlays or item is self._editor_proxy:
+                return True
+            item = item.parentItem()
+        return False
+
+    def mousePressEvent(self, event):
+        if self._ghost is not None:
+            self._ghost.hide()
+        if (event.button() == Qt.MouseButton.LeftButton and self.tool and self.doc is not None
+                and not self._is_own_item(self.itemAt(event.position().toPoint()))):
+            sp = self.mapToScene(event.position().toPoint())
+            page = self.page_at(sp)
+            if page is not None:
+                self.close_editor(True)
+                for it in self.overlays:
+                    if isinstance(it, TextBoxItem) and it.is_editing():
+                        it.clearFocus()
+                tl = self.page_scene_rect(page).topLeft()
+                pt = fitz.Point((sp.x() - tl.x()) / self.zoom, (sp.y() - tl.y()) / self.zoom)
+                self.add_overlay_at(page, pt)
+                if self.tool == "signature":  # Unterschrift setzt man meist nur einmal
+                    self.set_tool(None)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    _EDIT_CTRL_KEYS = {Qt.Key.Key_Z, Qt.Key.Key_Y, Qt.Key.Key_A, Qt.Key.Key_C, Qt.Key.Key_V, Qt.Key.Key_X,
+                       Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Home, Qt.Key.Key_End,
+                       Qt.Key.Key_Backspace, Qt.Key.Key_Delete}
+
+    def event(self, event):
+        # Während getippt wird, gehören Tasten wie Entf, Strg+Z, Strg+C dem Eingabefeld –
+        # nicht den gleichnamigen Menü-Kürzeln (Seite löschen, Rückgängig …).
+        if event.type() == QEvent.Type.ShortcutOverride and (
+                self.editing_text() or self._editor_proxy is not None):
+            mods = event.modifiers() & ~Qt.KeyboardModifier.ShiftModifier & ~Qt.KeyboardModifier.KeypadModifier
+            if mods == Qt.KeyboardModifier.NoModifier or (
+                    mods == Qt.KeyboardModifier.ControlModifier and event.key() in self._EDIT_CTRL_KEYS):
+                event.accept()
+                return True
+        return super().event(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and not self.editing_text():
+            if self.tool:
+                self.set_tool(None)
+            else:
+                self.scene().clearSelection()
+            event.accept()
+            return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not self.editing_text() and self.overlays:
+            self.finishRequested.emit()
+            event.accept()
+            return
+        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and not self.editing_text():
+            if self.remove_selected_overlays():
+                event.accept()
+                return
+        super().keyPressEvent(event)

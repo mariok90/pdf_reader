@@ -10,6 +10,29 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
+### Neu
+- **Formulare ausfüllen**: vorhandene PDF-Formularfelder sind hervorgehoben und lassen sich direkt
+  anklicken – Textfelder (auch mehrzeilig), Kontrollkästchen, Optionsfelder und Auswahllisten.
+  **Tab** springt zum nächsten Feld, Hervorhebung abschaltbar im Menü *Ausfüllen*.
+- **Text überall einfügen** (Strg+T): auf die Seite klicken und losschreiben, auch mehrzeilig,
+  mit Umlauten, ß und €. Schriftgröße und Farbe (Schwarz, Blau, Rot) wählbar.
+- **Symbole setzen**: Haken (Strg+K), Kreuz (Strg+Umschalt+K), Punkt und Kreis (zum Einkreisen)
+  per Klick, mit Vorschau am Mauszeiger.
+- Klick auf ein Unterschriftsfeld eines Formulars passt die Unterschrift direkt dort ein.
+
+### Geändert
+- **Unterschrift per Klick platzieren**: Die Unterschrift hängt als Vorschau am Mauszeiger und wird
+  mit einem Klick gesetzt – wie bei Acrobat oder Foxit. Danach lässt sie sich (wie Texte und Symbole)
+  weiter verschieben, an der blauen Ecke vergrößern und mit Entf löschen. Fest in die PDF übernommen
+  wird alles erst mit **Fertig**, **Enter** oder beim Speichern. Strg+Z entfernt das zuletzt gesetzte Element.
+
+### Behoben
+- Beim Zoomen verrutschte eine noch nicht eingefügte Unterschrift.
+- Die Werkzeugleiste zum Ausfüllen passt sich dem hellen bzw. dunklen Windows-Farbschema an
+  (vorher war sie im dunklen Modus kaum lesbar).
+- Eine Unterschrift mit entferntem weißem Hintergrund lässt sich überall in ihrer Box anklicken und
+  verschieben, nicht nur genau auf der Schrift.
+
 ## [1.0.0] - 2026-11-04
 
 ### Neu
