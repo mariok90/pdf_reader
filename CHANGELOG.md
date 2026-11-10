@@ -10,6 +10,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
+## [1.2.0] - 2026-11-10
+
 ### Neu
 - **Installer** (`PDFReader-Setup-vX.Y.Z.exe`): installiert den Reader ohne Administratorrechte, legt einen
   Startmenü-Eintrag an und meldet ihn bei Windows als PDF-Programm an. Danach lässt er sich unter
@@ -56,6 +58,7 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
   weißer Hintergrund wird auf Wunsch entfernt.
 - Windows-EXE und ZIP werden automatisch über GitHub Releases bereitgestellt.
 
-[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.1.0...HEAD
+[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.2.0
 [1.1.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.1.0
 [1.0.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.0.0
