@@ -10,6 +10,13 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
+### Neu
+- **Installer** (`PDFReader-Setup-vX.Y.Z.exe`): installiert den Reader ohne Administratorrechte, legt einen
+  Startmenü-Eintrag an und meldet ihn bei Windows als PDF-Programm an. Danach lässt er sich unter
+  *Einstellungen → Apps → Standard-Apps* als Standard für PDFs festlegen; am Ende der Installation
+  öffnet sich die passende Seite direkt. Deinstallieren über *Apps → Installierte Apps*.
+- Menü *Hilfe → Als Standard-PDF-Programm festlegen …* öffnet die Windows-Einstellungen an der richtigen Stelle.
+
 ## [1.1.0] - 2026-11-04
 
 ### Neu

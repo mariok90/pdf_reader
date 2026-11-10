@@ -29,7 +29,19 @@ Hinweis: Die Unterschrift ist ein eingefügtes Bild, keine kryptografische digit
 
 ## Starten
 
-**Am einfachsten:** unter [Releases](https://github.com/mariok90/pdf_reader/releases) die neueste `PDFReader-vX.Y.Z.exe` herunterladen und starten.
+**Am einfachsten:** unter [Releases](https://github.com/mariok90/pdf_reader/releases) die neueste
+`PDFReader-Setup-vX.Y.Z.exe` herunterladen und ausführen (keine Admin-Rechte nötig).
+
+### Als Standard-Programm für PDFs festlegen
+
+1. Mit dem Installer installieren. Am Ende das Häkchen „Jetzt als Standard-Programm für PDFs festlegen“
+   lassen – es öffnen sich die Windows-Einstellungen.
+2. Dort bei **.pdf** das bisherige Programm anklicken und **PDF-Reader** wählen
+   (unter Windows 11 alternativ oben *Standard festlegen*).
+
+Später geht das auch über *Hilfe → Als Standard-PDF-Programm festlegen …* im Programm oder per Rechtsklick auf
+eine PDF → *Öffnen mit* → *Andere App auswählen* → *PDF-Reader* → *Immer*.
+Windows erlaubt Programmen nicht, sich selbst ungefragt als Standard einzutragen, deshalb ist dieser eine Klick nötig.
 
 **Oder aus dem Quellcode:**
 

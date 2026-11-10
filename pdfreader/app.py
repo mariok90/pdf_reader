@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__, core
+from . import __version__, core, winintegration
 from .dialogs import OPEN_FILTER, MergeDialog, PageRangeDialog
 from .viewer import PdfView, render_page
 
@@ -254,6 +254,7 @@ class MainWindow(QMainWindow):
         m.addActions([self.a_first, self.a_prev, self.a_next, self.a_last])
 
         m = mb.addMenu("&Hilfe")
+        m.addAction(self._act("Als Standard-PDF-Programm festlegen …", self._set_as_default))
         m.addAction(self._act("Über …", self._about))
 
         tb = QToolBar("Werkzeuge", self)
@@ -993,6 +994,29 @@ class MainWindow(QMainWindow):
             box.setInformativeText(str(exc))
             box.setDetailedText("".join(traceback.format_exception(exc)))
         box.exec()
+
+    def _set_as_default(self):
+        if sys.platform != "win32":
+            QMessageBox.information(self, APP_NAME, "Das geht nur unter Windows.")
+            return
+        scope = winintegration.registration_scope()
+        if scope is None:
+            QMessageBox.information(
+                self, APP_NAME,
+                "Damit Windows den PDF-Reader als Standard-Programm anbietet, muss er einmal mit dem "
+                "Installer <b>PDFReader-Setup-…exe</b> (unter GitHub → Releases) installiert werden.<br><br>"
+                "Die einzelne EXE-Datei ohne Installer kannst du alternativ so zuordnen: Rechtsklick auf "
+                "eine PDF → <i>Öffnen mit</i> → <i>Andere App auswählen</i> → <i>App auf dem PC "
+                "auswählen</i> → PDFReader.exe wählen → <i>Immer</i>.")
+            return
+        QMessageBox.information(
+            self, APP_NAME,
+            "Gleich öffnen sich die Windows-Einstellungen. Klicke dort bei <b>.pdf</b> auf das "
+            "aktuelle Programm und wähle <b>PDF-Reader</b> (bzw. oben auf <i>Standard festlegen</i>).")
+        try:
+            winintegration.open_default_apps_settings(scope)
+        except OSError as e:
+            self._error("Die Windows-Einstellungen konnten nicht geöffnet werden.", e)
 
     def _about(self):
         QMessageBox.about(self, APP_NAME,
