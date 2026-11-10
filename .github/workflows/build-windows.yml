@@ -43,7 +43,35 @@ jobs:
           New-Item -ItemType Directory -Force release | Out-Null
           Compress-Archive -Path dist/PDFReader -DestinationPath "release/PDFReader-$v-windows.zip"
           Copy-Item dist-onefile/PDFReader.exe "release/PDFReader-$v.exe"
+
+      - name: Installer bauen (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          $ver = python -c "import pdfreader; print(pdfreader.__version__)"
+          & $iscc "/DAppVersion=$ver" installer\PDFReader.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem release
+
+      - name: Installer testen (still installieren, Registrierung prüfen, deinstallieren)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem release\PDFReader-Setup-*.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList "/VERYSILENT","/CURRENTUSER","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          $app = "$env:LOCALAPPDATA\Programs\PDF-Reader\PDFReader.exe"
+          if (-not (Test-Path $app)) { throw "PDFReader.exe nicht installiert" }
+          $reg = Get-ItemProperty "HKCU:\Software\RegisteredApplications"
+          if ($reg."PDF-Reader" -ne "Software\PDFReader\Capabilities") { throw "Nicht als PDF-Programm registriert" }
+          $cmd = (Get-ItemProperty "HKCU:\Software\Classes\PDFReader.Document\shell\open\command")."(default)"
+          Write-Host "Öffnen-Befehl: $cmd"
+          if ($cmd -ne "`"$app`" `"%1`"") { throw "Falscher Öffnen-Befehl" }
+          Start-Process "$env:LOCALAPPDATA\Programs\PDF-Reader\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
+          Start-Sleep -Seconds 3
+          if (Test-Path "HKCU:\Software\Classes\PDFReader.Document") { throw "Deinstallation hat Zuordnung nicht entfernt" }
+          Write-Host "Installer-Test ok"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -57,8 +85,8 @@ jobs:
           {
             echo
             echo "---"
-            echo "**Download:** \`PDFReader-$RELEASE_TAG.exe\` ist eine einzelne Datei, einfach herunterladen und starten."
-            echo "Die ZIP-Datei enthält dieselbe App als Ordner und startet etwas schneller."
+            echo "**Download:** \`PDFReader-Setup-$RELEASE_TAG.exe\` installiert den Reader (ohne Admin-Rechte) und meldet ihn bei Windows als PDF-Programm an, sodass du ihn als Standard festlegen kannst."
+            echo "\`PDFReader-$RELEASE_TAG.exe\` ist eine einzelne Datei zum direkten Starten ohne Installation, die ZIP-Datei enthält dieselbe App als Ordner."
             echo
             echo "Beim ersten Start warnt Windows SmartScreen eventuell, weil die EXE nicht signiert ist: *Weitere Informationen → Trotzdem ausführen*."
           } >> release_notes.md
