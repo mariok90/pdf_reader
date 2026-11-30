@@ -24,6 +24,7 @@ def win(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(appmod.QSettings, "value",
                         lambda self, key, default=None, type=None: default)
     monkeypatch.setattr(appmod.QSettings, "setValue", lambda self, k, v: None)
+    monkeypatch.setattr(appmod, "signature_folder", lambda: tmp_path / "unterschriften")
     w = appmod.MainWindow()
     w.resize(1000, 800)
     w.show()
@@ -46,8 +47,8 @@ def test_open_sign_save(win, qapp, tmp_path, monkeypatch):
     assert not win.view._pix_items[0].pixmap().isNull()
 
     sig = make_png(tmp_path / "sig.png", 300, 60)
-    monkeypatch.setattr(win, "_load_signature_bytes",
-                        lambda: appmod.core.load_signature(sig, True))
+    win.sig_lib.add_from_file(sig, True)
+    win._refresh_signatures()
     win.start_signature()
     assert win.view.tool == "signature" and win.view.overlays == []
     pump(qapp)
@@ -59,7 +60,9 @@ def test_open_sign_save(win, qapp, tmp_path, monkeypatch):
     QTest.mouseMove(view.viewport(), vp)
     assert view._ghost is not None and view._ghost.isVisible()
     QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=vp)
-    assert len(view.overlays) == 1 and view.tool is None and view._ghost is None
+    assert len(view.overlays) == 1 and view.tool == "signature"
+    view.set_tool(None)
+    assert view._ghost is None
     item = view.overlays[0]
     _, r = view._scene_rect_to_page(item.sceneBoundingRect())
     assert abs((r.x0 + r.x1) / 2 - 200) < 2 and abs((r.y0 + r.y1) / 2 - 300) < 2
@@ -71,7 +74,9 @@ def test_open_sign_save(win, qapp, tmp_path, monkeypatch):
             im.putpixel((x, y), (0, 0, 0, 255))
             im.putpixel((199 - x, 99 - y), (0, 0, 0, 255))
     im.save(tmp_path / "diag.png")
-    view.set_signature_image(appmod.core.load_signature(tmp_path / "diag.png", True))
+    view.scene().clearSelection()
+    item.setSelected(True)
+    view.replace_selected_signatures(appmod.core.load_signature(tmp_path / "diag.png", True))
     br = item.sceneBoundingRect()
     corner = view.mapFromScene(br.right() - 4, br.top() + 4)  # rechts oben: transparent
     view.scene().clearSelection()
@@ -105,7 +110,8 @@ def test_signature_field_and_zoom(win, qapp, tmp_path, monkeypatch):
     win.open_path(str(pdf))
     pump(qapp)
     sig = make_png(tmp_path / "sig.png", 300, 60)
-    monkeypatch.setattr(win, "_load_signature_bytes", lambda: appmod.core.load_signature(sig, False))
+    win.sig_lib.add_from_file(sig, False)
+    win._refresh_signatures()
     win._on_signature_field(0, fitz.Rect(100, 100, 300, 140))
     item = win.view.overlays[0]
     _, r = win.view._scene_rect_to_page(item.sceneBoundingRect())
@@ -282,3 +288,75 @@ def test_save_commits_pending_overlays(win, qapp, tmp_path):
     win._save_to(out)
     assert len(fitz.open(out)[0].get_drawings()) == 1
     assert win.view.overlays == []
+
+
+def test_signature_library_many_signatures(win, qapp, tmp_path, monkeypatch):
+    """Mehrere gespeicherte Unterschriften, beliebig viele setzen, nichts wird überschrieben."""
+    pdf = make_pdf(tmp_path / "a.pdf", 2)
+    win.open_path(str(pdf))
+    pump(qapp)
+    view = win.view
+    a = win.sig_lib.add_from_file(make_png(tmp_path / "a.png", 300, 60, color=(0, 0, 200, 255)), True, "Voll")
+    b = win.sig_lib.add_from_file(make_png(tmp_path / "b.png", 100, 60, color=(200, 0, 0, 255)), True, "Kürzel")
+    win._refresh_signatures()
+    assert [win.sig_combo.itemText(i) for i in range(win.sig_combo.count())] == ["Voll", "Kürzel"]
+
+    def click(page, x, y):
+        tl = view.page_scene_rect(page).topLeft()
+        vp = view.mapFromScene(tl.x() + x * view.zoom, tl.y() + y * view.zoom)
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=vp)
+
+    win.use_signature(a.id)
+    assert view.tool == "signature"
+    view.go_to_page(0)
+    pump(qapp)
+    click(0, 150, 200)
+    click(0, 150, 400)
+    win.use_signature(b.id)  # andere Unterschrift wählen: bereits gesetzte bleiben, wie sie sind
+    click(0, 400, 600)
+    assert len(view.overlays) == 3
+    datas = [it.image_bytes for it in view.overlays]
+    assert datas[0] == datas[1] == a.path.read_bytes() and datas[2] == b.path.read_bytes()
+    win.finish_fill()
+    assert len({img[0] for img in win.doc[0].get_images()}) == 2  # A wird nur einmal gespeichert
+    assert len(win.doc[0].get_image_info()) == 3
+
+    # Zweite Runde: neue Unterschriften kommen dazu, die alten bleiben in der PDF
+    win.use_signature(a.id)
+    view.go_to_page(1)
+    pump(qapp)
+    click(1, 200, 300)
+    win.finish_fill()
+    assert len(win.doc[0].get_image_info()) == 3 and len(win.doc[1].get_image_info()) == 1
+
+    # Werkzeug aus + gesetzte Unterschrift markiert: Auswahl tauscht gezielt nur diese aus
+    win.use_signature(b.id)
+    view.go_to_page(1)
+    pump(qapp)
+    click(1, 100, 100)
+    view.set_tool(None)
+    first = view.overlays[0]
+    first.setSelected(False)
+    view.overlays[-1].setSelected(True)
+    win.use_signature(a.id)
+    assert view.tool is None and view.overlays[-1].image_bytes == a.path.read_bytes()
+    # Bibliothek bleibt gespeichert: neue Instanz liest dieselben Einträge
+    again = appmod.core.SignatureLibrary(tmp_path / "unterschriften")
+    assert [e.name for e in again.entries()] == ["Voll", "Kürzel"]
+
+
+def test_draw_signature_canvas(qapp):
+    from pdfreader.dialogs import SignatureCanvas
+    c = SignatureCanvas()
+    c.resize(400, 200)
+    assert c.is_empty() and c.to_png() == b""
+    QTest.mousePress(c, Qt.MouseButton.LeftButton, pos=c.rect().center() - QPointF(100, 0).toPoint())
+    for dx in range(-100, 100, 10):
+        QTest.mouseMove(c, c.rect().center() + QPointF(dx, (dx % 30) - 15).toPoint())
+    QTest.mouseRelease(c, Qt.MouseButton.LeftButton, pos=c.rect().center() + QPointF(100, 0).toPoint())
+    assert not c.is_empty()
+    from PIL import Image
+    import io
+    im = Image.open(io.BytesIO(c.to_png()))
+    assert im.mode == "RGBA" and im.width > im.height
+    assert im.getpixel((0, 0))[3] == 0  # Hintergrund transparent
