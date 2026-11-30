@@ -5,9 +5,11 @@ Alles hier ist bewusst unabhängig von Qt, damit es sich leicht testen lässt.
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import tempfile
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Sequence
@@ -231,6 +233,111 @@ def load_signature(path: str | os.PathLike, remove_white: bool = False) -> bytes
     if remove_white:
         data = make_white_transparent(data)
     return data
+
+
+@dataclass
+class SavedSignature:
+    """Eine gespeicherte Unterschrift der Bibliothek."""
+
+    id: str
+    name: str
+    path: Path
+
+
+class SignatureLibrary:
+    """Gespeicherte Unterschriften in einem Ordner: je eine PNG-Datei plus `index.json`
+    mit Reihenfolge und Namen. Bilder werden beim Hinzufügen fertig aufbereitet abgelegt
+    (eigene Kopie), damit sie auch dann bleiben, wenn die Originaldatei weg ist."""
+
+    INDEX = "index.json"
+
+    def __init__(self, folder: str | os.PathLike):
+        self.folder = Path(folder)
+
+    def _read(self) -> list[dict]:
+        try:
+            data = json.loads((self.folder / self.INDEX).read_text(encoding="utf-8"))
+            return [d for d in data if isinstance(d, dict) and "id" in d and "file" in d]
+        except (OSError, ValueError, TypeError):
+            return []
+
+    def _write(self, data: list[dict]) -> None:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        tmp = self.folder / (self.INDEX + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, self.folder / self.INDEX)
+
+    def entries(self) -> list[SavedSignature]:
+        out = []
+        for d in self._read():
+            p = self.folder / d["file"]
+            if p.is_file():
+                out.append(SavedSignature(d["id"], d.get("name") or "Unterschrift", p))
+        return out
+
+    def get(self, sig_id: str | None) -> SavedSignature | None:
+        return next((e for e in self.entries() if e.id == sig_id), None)
+
+    def data(self, sig_id: str) -> bytes:
+        e = self.get(sig_id)
+        if e is None:
+            raise KeyError(sig_id)
+        return e.path.read_bytes()
+
+    def _default_name(self) -> str:
+        names = {e.name for e in self.entries()}
+        n = 1
+        while f"Unterschrift {n}" in names:
+            n += 1
+        return f"Unterschrift {n}"
+
+    def add(self, png_bytes: bytes, name: str | None = None) -> SavedSignature:
+        """Neue Unterschrift (PNG-Bytes) ans Ende der Liste anhängen."""
+        with Image.open(io.BytesIO(png_bytes)) as im:  # prüfen, ob es ein Bild ist
+            im.verify()
+        sig_id = uuid.uuid4().hex[:12]
+        fname = f"sig_{sig_id}.png"
+        self.folder.mkdir(parents=True, exist_ok=True)
+        (self.folder / fname).write_bytes(png_bytes)
+        name = (name or "").strip() or self._default_name()
+        data = self._read()
+        data.append({"id": sig_id, "name": name, "file": fname})
+        self._write(data)
+        return SavedSignature(sig_id, name, self.folder / fname)
+
+    def add_from_file(self, path: str | os.PathLike, remove_white: bool = True,
+                      name: str | None = None) -> SavedSignature:
+        return self.add(load_signature(path, remove_white), name)
+
+    def rename(self, sig_id: str, name: str) -> None:
+        name = name.strip()
+        if not name:
+            return
+        data = self._read()
+        for d in data:
+            if d["id"] == sig_id:
+                d["name"] = name
+        self._write(data)
+
+    def remove(self, sig_id: str) -> None:
+        data = self._read()
+        for d in data:
+            if d["id"] == sig_id:
+                try:
+                    (self.folder / d["file"]).unlink()
+                except OSError:
+                    pass
+        self._write([d for d in data if d["id"] != sig_id])
+
+    def move(self, sig_id: str, step: int) -> None:
+        """Eintrag in der Liste nach oben (-1) oder unten (+1) schieben."""
+        data = self._read()
+        i = next((k for k, d in enumerate(data) if d["id"] == sig_id), None)
+        if i is None:
+            return
+        j = max(0, min(len(data) - 1, i + step))
+        data.insert(j, data.pop(i))
+        self._write(data)
 
 
 def stamp_image(doc: fitz.Document, page_index: int, rect: fitz.Rect | Sequence[float],

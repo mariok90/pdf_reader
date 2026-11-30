@@ -18,9 +18,12 @@ Schlanker PDF-Reader und -Editor für Windows – als Ersatz für Adobe Acrobat 
   Textfelder, Kontrollkästchen, Optionsfelder und Auswahllisten; **Tab** springt zum nächsten Feld.
 - **Text und Symbole** (Menü *Ausfüllen*): Text überall auf der Seite (Strg+T), Haken (Strg+K),
   Kreuz (Strg+Umschalt+K), Punkt und Kreis. Werkzeug wählen, auf die Seite klicken – fertig.
-- **Unterschrift** (Strg+U): ein Bild deiner Unterschrift (PNG) wird einmal gewählt und gemerkt. Es hängt als
-  Vorschau am Mauszeiger, ein Klick setzt es. Ein weißer Hintergrund (z. B. bei einem Foto auf Papier) wird auf
-  Wunsch automatisch entfernt.
+- **Unterschriften** (Strg+U): beliebig viele Unterschriften einmal anlegen – aus einem Bild (PNG/JPG, weißer
+  Hintergrund wird auf Wunsch entfernt) oder mit der Maus gezeichnet. Sie bleiben gespeichert
+  (`%LOCALAPPDATA%\PrivatePDF\PDFReader\Unterschriften`) und lassen sich über den Pfeil neben
+  *✍ Unterschrift*, die Auswahlliste in der Leiste oder *Unterschrift → Unterschriften verwalten …* wählen,
+  umbenennen, sortieren und löschen. Die gewählte hängt als Vorschau am Mauszeiger, **jeder Klick setzt eine
+  weitere** – auch verschiedene Unterschriften im selben Dokument. **Esc** beendet das Werkzeug.
 - Alles, was du setzt (Text, Symbole, Unterschrift), bleibt verschiebbar, über die blaue Ecke größenveränderbar
   und mit **Entf** löschbar, bis du **Fertig** klickst, **Enter** drückst oder speicherst. Danach mit Strg+S
   bzw. Strg+Umschalt+S speichern.

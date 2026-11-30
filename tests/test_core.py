@@ -242,3 +242,20 @@ def test_draw_symbol(kind, rotation):
     assert ink.width > 8 and ink.height > 8
     with pytest.raises(ValueError):
         core.symbol_strokes("stern", rect)
+
+
+def test_signature_library(tmp_path):
+    lib = core.SignatureLibrary(tmp_path / "sig")
+    assert lib.entries() == []
+    a = lib.add_from_file(make_png(tmp_path / "a.png"), True)
+    b = lib.add(make_png(tmp_path / "b.png").read_bytes(), "Kürzel")
+    assert [e.name for e in lib.entries()] == ["Unterschrift 1", "Kürzel"]
+    assert Image.open(io.BytesIO(lib.data(a.id))).mode == "RGBA"
+    lib.rename(a.id, "Voll")
+    lib.move(b.id, -1)
+    assert [e.name for e in core.SignatureLibrary(tmp_path / "sig").entries()] == ["Kürzel", "Voll"]
+    lib.remove(b.id)
+    assert [e.id for e in lib.entries()] == [a.id] and not b.path.exists()
+    with pytest.raises(Exception):
+        lib.add(b"kein bild")
+    assert len(lib.entries()) == 1

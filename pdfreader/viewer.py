@@ -917,13 +917,17 @@ class PdfView(QGraphicsView):
         return item
 
     def set_signature_image(self, data: bytes | None) -> None:
-        """Bild für das Unterschrift-Werkzeug; noch nicht übernommene Unterschriften wechseln mit."""
+        """Bild für das Unterschrift-Werkzeug. Bereits gesetzte Unterschriften behalten ihr Bild –
+        so lassen sich beliebig viele (auch verschiedene) Unterschriften setzen."""
         self.signature_bytes = data
         self._remove_ghost()
-        if data:
-            for it in self.overlays:
-                if isinstance(it, SignatureItem):
-                    it.set_image(data)
+
+    def replace_selected_signatures(self, data: bytes) -> int:
+        """Markierten, noch verschiebbaren Unterschriften ein anderes Bild geben."""
+        sel = [it for it in self.overlays if isinstance(it, SignatureItem) and it.isSelected()]
+        for it in sel:
+            it.set_image(data)
+        return len(sel)
 
     # Vorschau, die dem Mauszeiger folgt
     def _remove_ghost(self) -> None:
@@ -1058,9 +1062,7 @@ class PdfView(QGraphicsView):
                         it.clearFocus()
                 tl = self.page_scene_rect(page).topLeft()
                 pt = fitz.Point((sp.x() - tl.x()) / self.zoom, (sp.y() - tl.y()) / self.zoom)
-                self.add_overlay_at(page, pt)
-                if self.tool == "signature":  # Unterschrift setzt man meist nur einmal
-                    self.set_tool(None)
+                self.add_overlay_at(page, pt)  # Werkzeug bleibt aktiv: beliebig viele setzen, Esc beendet
                 event.accept()
                 return
         super().mousePressEvent(event)

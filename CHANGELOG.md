@@ -10,6 +10,20 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
+### Neu
+- **Unterschriften-Bibliothek**: beliebig viele Unterschriften dauerhaft in der App speichern – aus einem Bild
+  oder direkt mit der Maus gezeichnet. Auswahl über den Pfeil neben *✍ Unterschrift*, die Auswahlliste in der
+  Ausfüll-Leiste oder *Unterschrift → Unterschriften verwalten …* (umbenennen, sortieren, löschen).
+- **Beliebig viele Unterschriften setzen**: das Unterschrift-Werkzeug bleibt nach dem Klick aktiv, jeder weitere
+  Klick setzt eine weitere Unterschrift; **Esc** beendet es.
+
+### Geändert
+- Die bisher gemerkte Unterschrift wird beim ersten Start automatisch als „Meine Unterschrift“ übernommen.
+
+### Behoben
+- Eine andere Unterschrift zu wählen hat bereits gesetzte, noch nicht übernommene Unterschriften
+  überschrieben. Gesetzte Unterschriften behalten jetzt ihr Bild.
+
 ## [1.2.0] - 2026-11-10
 
 ### Neu

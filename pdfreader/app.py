@@ -6,12 +6,11 @@ import traceback
 from pathlib import Path
 
 import pymupdf as fitz
-from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QSettings, QSize, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -37,16 +36,29 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__, core, winintegration
-from .dialogs import OPEN_FILTER, MergeDialog, PageRangeDialog
+from .dialogs import (
+    OPEN_FILTER,
+    MergeDialog,
+    PageRangeDialog,
+    SignatureManagerDialog,
+    add_signature_from_file,
+    draw_new_signature,
+    signature_icon,
+)
 from .viewer import PdfView, render_page
 
 APP_NAME = "PDF-Reader"
 THUMB_WIDTH = 110
 UNDO_LIMIT = 25
-SIG_FILTER = "Bilder (*.png *.jpg *.jpeg *.bmp *.webp);;PNG (*.png);;Alle Dateien (*.*)"
 FILL_COLORS = [("Schwarz", "#000000"), ("Blau", "#0b3d91"), ("Rot", "#c5221f")]
 TOOL_LABELS = {"text": "T  Text", "check": "✓  Haken", "cross": "✗  Kreuz", "dot": "●  Punkt",
                "circle": "◯  Kreis", "signature": "✍  Unterschrift"}
+
+
+def signature_folder() -> Path:
+    """Ordner der gespeicherten Unterschriften (Windows: %LOCALAPPDATA%\\PrivatePDF\\PDFReader\\Unterschriften)."""
+    base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)
+    return Path(base or Path.home()) / "PrivatePDF" / "PDFReader" / "Unterschriften"
 
 
 class _ThumbDelegate(QStyledItemDelegate):
@@ -88,6 +100,9 @@ class MainWindow(QMainWindow):
         self._undo: list[bytes] = []
         self._thumb_queue: list[int] = []
         self._committing = False
+        self.sig_lib = core.SignatureLibrary(signature_folder())
+        self._migrate_old_signature()
+        self._sig_id: str | None = self.settings.value("sig_current", "") or None
 
         self.view = PdfView(self)
         self.view.currentPageChanged.connect(self._on_page_changed)
@@ -110,6 +125,7 @@ class MainWindow(QMainWindow):
 
         self._build_actions()
         self.fill_bar = self._build_fill_bar()
+        self._refresh_signatures()
 
         right = QWidget()
         rl = QVBoxLayout(right)
@@ -170,8 +186,11 @@ class MainWindow(QMainWindow):
         self.a_undo = A("Rückgängig", self.undo, QKeySequence.StandardKey.Undo)
 
         self.a_sign = A("Unterschrift einfügen", self.start_signature, "Ctrl+U",
-                        "Unterschrift wählen und per Klick auf die Seite setzen")
-        self.a_sign_choose = A("Unterschrift-Bild wählen …", self.choose_signature)
+                        "Unterschrift per Klick auf die Seite setzen – beliebig oft. "
+                        "Über den kleinen Pfeil eine andere gespeicherte Unterschrift wählen")
+        self.a_sign_add = A("Neue Unterschrift aus Bild …", self.add_signature_image)
+        self.a_sign_draw = A("Neue Unterschrift zeichnen …", self.add_signature_drawn)
+        self.a_sign_manage = A("Unterschriften verwalten …", self.manage_signatures)
 
         # Ausfüllen: Werkzeuge für Text und Symbole
         self.tool_actions: dict[str, QAction] = {}
@@ -245,8 +264,9 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addActions([self.a_next_field, self.a_highlight])
 
-        m = mb.addMenu("&Unterschrift")
-        m.addActions([self.a_sign, self.a_sign_choose])
+        self.sig_menu = mb.addMenu("&Unterschrift")
+        self.sig_menu.aboutToShow.connect(self._fill_sig_menu)
+        self._fill_sig_menu()
 
         m = mb.addMenu("&Ansicht")
         m.addActions([self.a_zoom_in, self.a_zoom_out, self.a_100, self.a_fit_w, self.a_fit_p])
@@ -270,6 +290,10 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         tb.addActions([self.tool_actions["text"], self.tool_actions["check"], self.tool_actions["cross"]])
         tb.addAction(self.a_sign)
+        sign_btn = tb.widgetForAction(self.a_sign)
+        if isinstance(sign_btn, QToolButton):  # kleiner Pfeil daneben: gespeicherte Unterschrift wählen
+            sign_btn.setMenu(self.sig_menu)
+            sign_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         tb.addSeparator()
         tb.addActions([self.a_zoom_out, self.a_zoom_in, self.a_fit_w])
 
@@ -327,13 +351,25 @@ class MainWindow(QMainWindow):
             self.settings.value("fill_color", FILL_COLORS[0][1]))))
         self.fill_color.currentIndexChanged.connect(self._fill_color_changed)
         row2.addWidget(self.fill_color)
-        self.sig_white = QCheckBox("Weißen Hintergrund entfernen")
-        self.sig_white.setChecked(self.settings.value("sig_remove_white", True, type=bool))
-        self.sig_white.toggled.connect(self._sig_white_toggled)
-        self.sig_other = QPushButton("Anderes Bild …")
-        self.sig_other.clicked.connect(self.choose_signature)
-        row2.addWidget(self.sig_white)
-        row2.addWidget(self.sig_other)
+        # Auswahl der gespeicherten Unterschriften
+        self.sig_label = QLabel("Unterschrift:")
+        self.sig_combo = QComboBox(bar)
+        self.sig_combo.setIconSize(QSize(96, 30))
+        self.sig_combo.setMinimumWidth(220)
+        self.sig_combo.setToolTip("Welche gespeicherte Unterschrift mit dem nächsten Klick gesetzt wird")
+        self.sig_combo.activated.connect(lambda i: self.use_signature(self.sig_combo.itemData(i)))
+        self.sig_new = QToolButton(bar)
+        self.sig_new.setText("＋ Neue")
+        self.sig_new.setToolTip("Weitere Unterschrift hinzufügen (aus Bild oder gezeichnet)")
+        self.sig_new.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        new_menu = QMenu(self.sig_new)
+        new_menu.addActions([self.a_sign_add, self.a_sign_draw])
+        self.sig_new.setMenu(new_menu)
+        self.sig_manage = QPushButton("Verwalten …")
+        self.sig_manage.clicked.connect(self.manage_signatures)
+        self._sig_widgets = [self.sig_label, self.sig_combo, self.sig_new, self.sig_manage]
+        for w in self._sig_widgets:
+            row2.addWidget(w)
         done = QPushButton("Fertig")
         done.setToolTip("Alles fest in die PDF übernehmen")
         done.clicked.connect(self.finish_fill)
@@ -777,43 +813,141 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, APP_NAME, f"{len(files)} PDF-Dateien gespeichert in:\n{folder}")
 
     # ================================================================== Unterschrift
-    def _load_signature_bytes(self) -> bytes | None:
-        path = self.settings.value("signature_path", "")
-        if not path or not Path(path).exists():
+    def _migrate_old_signature(self) -> None:
+        """Bis 1.2: ein einzelnes Bild per Pfad gemerkt – einmalig in die Bibliothek übernehmen."""
+        old = self.settings.value("signature_path", "")
+        if not old or self.sig_lib.entries() or self.settings.value("sig_migrated", False, type=bool):
+            return
+        self.settings.setValue("sig_migrated", True)
+        if Path(old).is_file():
+            try:
+                e = self.sig_lib.add_from_file(old, self._sig_remove_white(), "Meine Unterschrift")
+                self.settings.setValue("sig_current", e.id)
+            except Exception:  # noqa: BLE001 – altes Bild unlesbar: einfach neu anlegen lassen
+                pass
+
+    def _sig_remove_white(self) -> bool:
+        return self.settings.value("sig_remove_white", True, type=bool)
+
+    def _current_signature(self) -> core.SavedSignature | None:
+        entries = self.sig_lib.entries()
+        return next((e for e in entries if e.id == self._sig_id), entries[0] if entries else None)
+
+    def _refresh_signatures(self) -> None:
+        """Auswahlliste neu füllen, z. B. nach Hinzufügen oder Löschen."""
+        cur = self._current_signature()
+        self._sig_id = cur.id if cur else None
+        self.sig_combo.blockSignals(True)
+        self.sig_combo.clear()
+        for e in self.sig_lib.entries():
+            try:
+                icon = signature_icon(e.path.read_bytes(), QSize(96, 30))
+            except OSError:
+                continue
+            self.sig_combo.addItem(icon, e.name, e.id)
+        self.sig_combo.setCurrentIndex(max(0, self.sig_combo.findData(self._sig_id)))
+        self.sig_combo.blockSignals(False)
+        self.view.set_signature_image(self._signature_bytes())
+
+    def _fill_sig_menu(self) -> None:
+        m = self.sig_menu
+        m.clear()
+        m.addAction(self.a_sign)
+        entries = self.sig_lib.entries()
+        if entries:
+            m.addSeparator()
+            for e in entries:
+                try:
+                    icon = signature_icon(e.path.read_bytes(), QSize(96, 30))
+                except OSError:
+                    continue
+                a = m.addAction(icon, e.name)
+                a.setCheckable(True)
+                a.setChecked(e.id == self._sig_id)
+                a.setEnabled(self.doc is not None)
+                a.triggered.connect(lambda checked=False, sid=e.id: self.use_signature(sid))
+        m.addSeparator()
+        m.addActions([self.a_sign_add, self.a_sign_draw, self.a_sign_manage])
+
+    def _signature_bytes(self) -> bytes | None:
+        e = self._current_signature()
+        if e is None:
             return None
         try:
-            return core.load_signature(path, self.sig_white.isChecked())
-        except Exception as e:  # noqa: BLE001
-            self._error("Unterschrift-Bild konnte nicht gelesen werden.", e)
+            return e.path.read_bytes()
+        except OSError:
             return None
 
+    def _set_current_signature(self, sig_id: str | None) -> None:
+        self._sig_id = sig_id
+        self.settings.setValue("sig_current", sig_id or "")
+        self._refresh_signatures()
+
+    def use_signature(self, sig_id: str | None):
+        """Gespeicherte Unterschrift auswählen und das Werkzeug damit starten.
+        Bereits gesetzte Unterschriften bleiben unverändert – nur wenn das Werkzeug aus ist und
+        gezielt eine gesetzte Unterschrift markiert wurde, bekommt diese das neue Bild."""
+        if not sig_id or self.sig_lib.get(sig_id) is None:
+            return
+        self._set_current_signature(sig_id)
+        data = self._signature_bytes()
+        if data and self.view.tool != "signature" and self.view.replace_selected_signatures(data):
+            return
+        if self.doc is not None and data:
+            self.view.set_tool("signature")
+
+    def add_signature_image(self) -> bool:
+        e = add_signature_from_file(self, self.sig_lib, self._sig_remove_white(), self._last_dir())
+        if e is None:
+            return False
+        self.use_signature(e.id)
+        return True
+
+    def add_signature_drawn(self) -> bool:
+        e = draw_new_signature(self, self.sig_lib)
+        if e is None:
+            return False
+        self.use_signature(e.id)
+        return True
+
+    def manage_signatures(self):
+        dlg = SignatureManagerDialog(self, self.sig_lib, self._sig_remove_white(), self._last_dir())
+        dlg.reload(self._sig_id)
+        dlg.exec()
+        self.settings.setValue("sig_remove_white", dlg.remove_white.isChecked())
+        if dlg.chosen_id:
+            self.use_signature(dlg.chosen_id)
+        else:
+            self._refresh_signatures()
+
     def _ensure_signature(self, ask: bool = True) -> bool:
-        """Unterschrift-Bild laden; beim ersten Mal nach der Datei fragen."""
-        data = self._load_signature_bytes()
-        if data is None and ask:
-            QMessageBox.information(self, APP_NAME,
-                                    "Bitte einmalig ein Bild deiner Unterschrift wählen (am besten PNG "
-                                    "mit transparentem oder weißem Hintergrund). Es wird für das nächste "
-                                    "Mal gespeichert.")
-            path, _ = QFileDialog.getOpenFileName(self, "Unterschrift-Bild wählen", self._last_dir(), SIG_FILTER)
-            if not path:
-                return False
-            self.settings.setValue("signature_path", path)
-            data = self._load_signature_bytes()
+        """Gibt es eine gespeicherte Unterschrift? Beim ersten Mal anbieten, eine anzulegen."""
+        if self._signature_bytes() is None and ask:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Information)
+            box.setWindowTitle(APP_NAME)
+            box.setText("Du hast noch keine Unterschrift gespeichert.")
+            box.setInformativeText("Lege sie einmalig an – aus einem Bild (am besten PNG mit transparentem "
+                                   "oder weißem Hintergrund) oder mit der Maus gezeichnet. Sie bleibt "
+                                   "gespeichert, und du kannst später weitere hinzufügen.")
+            b_img = box.addButton("Bild wählen …", QMessageBox.ButtonRole.AcceptRole)
+            b_draw = box.addButton("Zeichnen …", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("Abbrechen", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() is b_img:
+                e = add_signature_from_file(self, self.sig_lib, self._sig_remove_white(), self._last_dir())
+            elif box.clickedButton() is b_draw:
+                e = draw_new_signature(self, self.sig_lib)
+            else:
+                e = None
+            if e is not None:
+                self._set_current_signature(e.id)
+        data = self._signature_bytes()
         self.view.set_signature_image(data)
         return data is not None
 
-    def choose_signature(self):
-        start = self.settings.value("signature_path", "") or self._last_dir()
-        path, _ = QFileDialog.getOpenFileName(self, "Unterschrift-Bild wählen", start, SIG_FILTER)
-        if not path:
-            return
-        self.settings.setValue("signature_path", path)
-        if self._ensure_signature(ask=False) and self.doc is not None and not self.view.overlays:
-            self.view.set_tool("signature")
-
     def start_signature(self):
-        """Unterschrift-Werkzeug: Vorschau hängt am Mauszeiger, ein Klick setzt sie."""
+        """Unterschrift-Werkzeug: Vorschau hängt am Mauszeiger, jeder Klick setzt eine."""
         if self.doc is None:
             self.a_sign.setChecked(False)
             return
@@ -824,11 +958,6 @@ class MainWindow(QMainWindow):
             self.a_sign.setChecked(False)
             return
         self.view.set_tool("signature")
-
-    def _sig_white_toggled(self, checked: bool):
-        self.settings.setValue("sig_remove_white", checked)
-        if self.settings.value("signature_path", ""):
-            self._ensure_signature(ask=False)
 
     def _on_signature_field(self, page: int, rect: fitz.Rect):
         """Klick auf ein Unterschriftsfeld: Unterschrift direkt dort einpassen."""
@@ -870,14 +999,14 @@ class MainWindow(QMainWindow):
         for t, a in self.tool_actions.items():
             a.setChecked(t == tool)
         is_sig = tool == "signature"
-        self.sig_white.setVisible(is_sig or self._has_pending_signature())
-        self.sig_other.setVisible(is_sig or self._has_pending_signature())
+        for w in self._sig_widgets:
+            w.setVisible(is_sig or self._has_pending_signature())
         self.fill_size.setEnabled(not is_sig)
         self.fill_color.setEnabled(not is_sig)
         if is_sig:
-            self.fill_hint.setText("Die Unterschrift hängt am Mauszeiger – mit einem <b>Klick</b> setzen. "
-                                   "Danach lässt sie sich verschieben und an der blauen Ecke vergrößern. "
-                                   "<b>Esc</b> bricht ab.")
+            self.fill_hint.setText("Die Unterschrift hängt am Mauszeiger – jeder <b>Klick</b> setzt eine, "
+                                   "so oft du willst. Verschieben per Ziehen, Größe an der blauen Ecke, "
+                                   "<b>Entf</b> löscht, <b>Esc</b> beendet.")
         elif tool == "text":
             self.fill_size.blockSignals(True)
             self.fill_size.setValue(self.view.text_size)
