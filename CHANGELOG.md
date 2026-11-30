@@ -10,6 +10,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
+## [1.3.0] - 2026-11-30
+
 ### Neu
 - **Unterschriften-Bibliothek**: beliebig viele Unterschriften dauerhaft in der App speichern – aus einem Bild
   oder direkt mit der Maus gezeichnet. Auswahl über den Pfeil neben *✍ Unterschrift*, die Auswahlliste in der
@@ -72,7 +74,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
   weißer Hintergrund wird auf Wunsch entfernt.
 - Windows-EXE und ZIP werden automatisch über GitHub Releases bereitgestellt.
 
-[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.2.0...HEAD
+[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.3.0
 [1.2.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.2.0
 [1.1.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.1.0
 [1.0.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.0.0
