@@ -37,9 +37,9 @@ jobs:
             arch: intel
     runs-on: ${{ matrix.runner }}
     steps:
+      # Den Stand bauen, von dem aus gestartet wurde (main). Das Tag gibt es beim Start oft noch nicht,
+      # weil „Windows-EXE bauen“ das Release erst anlegt.
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.version || '' }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
