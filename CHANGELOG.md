@@ -21,6 +21,20 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
   Auf dem Mac bleibt die Menüleiste oben am Bildschirm.
 - Seitenvorschauen werden beim Auswählen nicht mehr bläulich eingefärbt.
 
+## [1.4.0] - 2026-12-22
+
+### Neu
+- **Mac-Version**: den PDF-Reader gibt es jetzt auch als Mac-App (`PDFReader-…-mac-apple-silicon.dmg` für Macs mit
+  Apple-Chip, `PDFReader-…-mac-intel.dmg` für Intel-Macs) auf der Release-Seite.
+- Auf dem Mac öffnen sich PDFs per Doppelklick, über *Öffnen mit* oder durch Ziehen auf das Dock-Symbol im
+  PDF-Reader. *Hilfe → Als Standard-PDF-Programm festlegen …* erklärt, wie er dort zum Standard wird.
+
+## [1.3.1] - 2026-12-22
+
+### Behoben
+- Beim Ausfüllen von Formularfeldern war der getippte Text im dunklen Windows-Design unsichtbar (helle Schrift
+  auf weißem Feld) und erschien erst nach dem Verlassen des Feldes. Die Schrift im Feld ist jetzt immer schwarz.
+
 ## [1.3.0] - 2026-11-30
 
 ### Neu
@@ -85,7 +99,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
   weißer Hintergrund wird auf Wunsch entfernt.
 - Windows-EXE und ZIP werden automatisch über GitHub Releases bereitgestellt.
 
-[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.3.0...HEAD
+[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.4.0
+[1.3.1]: https://github.com/mariok90/pdf_reader/releases/tag/v1.3.1
 [1.3.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.3.0
 [1.2.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.2.0
 [1.1.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.1.0

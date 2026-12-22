@@ -6,7 +6,7 @@ import traceback
 from pathlib import Path
 
 import pymupdf as fitz
-from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt, QTimer
+from PySide6.QtCore import QEvent, QSettings, QSize, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QColor, QGuiApplication, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -56,7 +56,8 @@ TOOL_LABELS = {"text": "Text", "check": "Haken", "cross": "Kreuz", "dot": "Punkt
 
 
 def signature_folder() -> Path:
-    """Ordner der gespeicherten Unterschriften (Windows: %LOCALAPPDATA%\\PrivatePDF\\PDFReader\\Unterschriften)."""
+    """Ordner der gespeicherten Unterschriften (Windows: %LOCALAPPDATA%\\PrivatePDF\\PDFReader\\Unterschriften,
+    macOS: ~/Library/Application Support/PrivatePDF/PDFReader/Unterschriften)."""
     base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)
     return Path(base or Path.home()) / "PrivatePDF" / "PDFReader" / "Unterschriften"
 
@@ -1275,8 +1276,16 @@ class MainWindow(QMainWindow):
         box.exec()
 
     def _set_as_default(self):
+        if sys.platform == "darwin":
+            QMessageBox.information(
+                self, APP_NAME,
+                "So wird der PDF-Reader auf dem Mac zum Standard für PDFs:<br><br>"
+                "Im Finder eine PDF mit Rechtsklick (bzw. Control-Klick) anklicken → "
+                "<i>Informationen</i> → unter <b>Öffnen mit</b> <b>PDF-Reader</b> wählen → "
+                "<b>Alle ändern …</b> → <i>Fortfahren</i>.")
+            return
         if sys.platform != "win32":
-            QMessageBox.information(self, APP_NAME, "Das geht nur unter Windows.")
+            QMessageBox.information(self, APP_NAME, "Das geht nur unter Windows und macOS.")
             return
         scope = winintegration.registration_scope()
         if scope is None:
@@ -1310,16 +1319,42 @@ class MainWindow(QMainWindow):
         event.accept()
 
 
+class PdfApplication(QApplication):
+    """Fängt unter macOS das Öffnen von Dateien aus dem Finder ab (Doppelklick, „Öffnen mit“,
+    Ablegen auf dem Dock-Symbol). macOS übergibt die Datei nicht als Argument, sondern als Ereignis."""
+
+    def __init__(self, argv):
+        super().__init__(argv)
+        self.window = None
+        self.pending: list[str] = []
+
+    def event(self, e):
+        if e.type() == QEvent.Type.FileOpen:
+            path = e.file()
+            if path:
+                if self.window is None:
+                    self.pending.append(path)
+                else:
+                    self.window.raise_()
+                    self.window.activateWindow()
+                    self.window.open_path(path)
+            return True
+        return super().event(e)
+
+
 def main(argv=None):
     argv = sys.argv if argv is None else argv
-    app = QApplication(argv)
+    app = PdfApplication(argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("PrivatePDF")
     win = MainWindow()
+    app.window = win
     win.show()
-    files = [a for a in argv[1:] if not a.startswith("-")]
+    # macOS hängt beim Start aus dem Finder ein -psn_…-Argument an, das wird hier mit ausgefiltert.
+    files = [a for a in argv[1:] if not a.startswith("-")] + app.pending
+    app.pending.clear()
     if files:
-        QTimer.singleShot(0, lambda: win.open_path(files[0]))
+        QTimer.singleShot(0, lambda: win.open_path(files[-1]))
     return app.exec()
 
 
