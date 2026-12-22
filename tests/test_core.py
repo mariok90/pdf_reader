@@ -147,6 +147,12 @@ def test_password(tmp_path):
     assert core.open_pdf(p, "geheim").page_count == 1
 
 
+# PyMuPDF 1.x ist die einzige fertig gebaute Version für Intel-Macs. Damit lassen sich Optionsfelder in der
+# Testdatei nicht als gemeinsame Gruppe anlegen, die Gruppen-Prüfungen laufen dort deshalb nicht.
+OLD_PYMUPDF = int(fitz.VersionBind.split(".")[0]) < 2
+needs_radio_groups = pytest.mark.skipif(OLD_PYMUPDF, reason="Optionsgruppen brauchen PyMuPDF 2 zum Anlegen")
+
+
 def make_form(path):
     """PDF mit Textfeld, mehrzeiligem Feld, Kontrollkästchen, Optionsgruppe und Auswahlliste."""
     doc = fitz.open()
@@ -162,13 +168,23 @@ def make_form(path):
     add(fitz.PDF_WIDGET_TYPE_TEXT, "Name", (100, 100, 300, 120))
     add(fitz.PDF_WIDGET_TYPE_TEXT, "Bemerkung", (100, 140, 300, 200), field_flags=1 << 12)
     add(fitz.PDF_WIDGET_TYPE_CHECKBOX, "Einverstanden", (100, 220, 114, 234))
-    add(fitz.PDF_WIDGET_TYPE_RADIOBUTTON, "Anrede", (100, 250, 114, 264), field_value=True)
-    add(fitz.PDF_WIDGET_TYPE_RADIOBUTTON, "Anrede", (150, 250, 164, 264), field_value=False)
+    if not OLD_PYMUPDF:
+        add(fitz.PDF_WIDGET_TYPE_RADIOBUTTON, "Anrede", (100, 250, 114, 264), field_value=True)
+        add(fitz.PDF_WIDGET_TYPE_RADIOBUTTON, "Anrede", (150, 250, 164, 264), field_value=False)
+    else:
+        # PyMuPDF 1.x (einzige fertige Version für Intel-Macs) scheitert beim Anlegen eines eingeschalteten
+        # Optionsfelds, deshalb erst aus anlegen und dann einschalten.
+        add(fitz.PDF_WIDGET_TYPE_RADIOBUTTON, "Anrede", (100, 250, 114, 264), field_value=False)
+        add(fitz.PDF_WIDGET_TYPE_RADIOBUTTON, "Anrede", (150, 250, 164, 264), field_value=False)
+        first = next(page.widgets(types=[fitz.PDF_WIDGET_TYPE_RADIOBUTTON]))
+        first.field_value = first.on_state()
+        first.update()
     add(fitz.PDF_WIDGET_TYPE_COMBOBOX, "Land", (100, 280, 250, 300), choice_values=["Deutschland", "Österreich"])
     doc.save(path)
     return path
 
 
+@needs_radio_groups
 def test_form_fields_fill_and_save(tmp_path):
     doc = core.open_pdf(make_form(tmp_path / "form.pdf"))
     fields = core.form_fields(doc)
