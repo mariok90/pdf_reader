@@ -73,10 +73,15 @@ jobs:
           if (Test-Path "HKCU:\Software\Classes\PDFReader.Document") { throw "Deinstallation hat Zuordnung nicht entfernt" }
           Write-Host "Installer-Test ok"
 
+      # Nur bei reinen Test-Builds: Releases haben die Dateien ohnehin. Kurz aufbewahren und
+      # nicht am vollen Artefakt-Speicher scheitern lassen.
       - uses: actions/upload-artifact@v4
+        if: env.RELEASE_TAG == ''
+        continue-on-error: true
         with:
           name: PDFReader-windows
           path: release/*
+          retention-days: 7
 
       - name: Download-Hinweis an die Release-Notizen hängen
         if: env.RELEASE_TAG != ''
