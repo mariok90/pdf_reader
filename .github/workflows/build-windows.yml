@@ -69,13 +69,19 @@ jobs:
           Write-Host "Öffnen-Befehl: $cmd"
           if ($cmd -ne "`"$app`" `"%1`"") { throw "Falscher Öffnen-Befehl" }
           # HTTPS aus der fertigen EXE (für den Auto-Updater: TLS-Plugin muss mitgepackt sein)
-          $p = Start-Process $app -ArgumentList "--selftest-network" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "Netzwerk-Selbsttest der EXE fehlgeschlagen" }
+          # (WaitForExit statt -Wait: -Wait würde auch auf die neu gestartete App warten)
+          $p = Start-Process $app -ArgumentList "--selftest-network" -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "Netzwerk-Selbsttest hängt" }
+          if ($p.ExitCode -ne 0) { throw "Netzwerk-Selbsttest der EXE fehlgeschlagen (Exit $($p.ExitCode))" }
+          Write-Host "Netzwerk-Selbsttest ok"
           # Update wie aus der App: still über die vorhandene Installation, danach startet die App neu
-          Start-Process $setup.FullName -ArgumentList "/SILENT","/SUPPRESSMSGBOXES","/NORESTART","/CLOSEAPPLICATIONS","/CURRENTUSER","/STARTAPP" -Wait
+          $p = Start-Process $setup.FullName -ArgumentList "/SILENT","/SUPPRESSMSGBOXES","/NORESTART","/CLOSEAPPLICATIONS","/CURRENTUSER","/STARTAPP" -PassThru
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "Update-Installation hängt" }
+          if ($p.ExitCode -ne 0) { throw "Update-Installation fehlgeschlagen (Exit $($p.ExitCode))" }
           Start-Sleep -Seconds 5
           $running = Get-Process PDFReader -ErrorAction SilentlyContinue
           if (-not $running) { throw "App wurde nach dem Update nicht neu gestartet" }
+          Write-Host "Update-Test ok: App läuft wieder"
           $running | Stop-Process -Force
           Start-Sleep -Seconds 2
           Start-Process "$env:LOCALAPPDATA\Programs\PDF-Reader\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
