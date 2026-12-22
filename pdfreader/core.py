@@ -597,6 +597,78 @@ def _normalize_query(query: str) -> str:
     return "".join(_fold(c) for c in " ".join(query.split()))
 
 
+def char_at(pt: PageText, point: fitz.Point | Sequence[float], snap: bool = True) -> int | None:
+    """Index des Zeichens an `point` (Seitenkoordinaten).
+
+    Mit `snap` wird außerhalb des Textes das nächstgelegene Zeichen genommen (zum Markieren mit der
+    Maus); ohne `snap` nur ein Zeichen, dessen Rechteck den Punkt enthält (für den Text-Mauszeiger)."""
+    if not pt.boxes:
+        return None
+    x, y = float(point[0]), float(point[1])
+    best, best_d = None, None
+    for i, r in enumerate(pt.boxes):
+        if pt.text[i] == " " and i > 0 and pt.lines[i] != pt.lines[i - 1]:
+            continue
+        if r.x0 <= x <= r.x1 and r.y0 <= y <= r.y1:
+            return i
+        if not snap:
+            continue
+        # Abstand: senkrecht stark gewichtet, damit die richtige Zeile gewinnt
+        dy = 0.0 if r.y0 <= y <= r.y1 else min(abs(y - r.y0), abs(y - r.y1))
+        dx = 0.0 if r.x0 <= x <= r.x1 else min(abs(x - r.x0), abs(x - r.x1))
+        d = dy * 10 + dx
+        if best_d is None or d < best_d:
+            best, best_d = i, d
+    if best is not None and pt.boxes[best].x1 < x and (
+            best + 1 == len(pt.boxes) or pt.lines[best + 1] == pt.lines[best]):
+        best += 1  # rechts neben einem Zeichen: Auswahl schließt es ein (kann len(text) sein)
+    return best
+
+
+def word_bounds(pt: PageText, index: int) -> tuple[int, int]:
+    """[start, ende) des Wortes um `index` (für Doppelklick)."""
+    def is_word(c: str) -> bool:
+        return c.isalnum() or c in "_-@.'’"
+    n = len(pt.text)
+    if not (0 <= index < n) or not is_word(pt.text[index]):
+        return index, min(index + 1, n)
+    a = index
+    while a > 0 and is_word(pt.text[a - 1]) and pt.lines[a - 1] == pt.lines[index]:
+        a -= 1
+    b = index + 1
+    while b < n and is_word(pt.text[b]) and pt.lines[b] == pt.lines[index]:
+        b += 1
+    while b > a + 1 and pt.text[b - 1] in ".-'’":  # Satzzeichen am Ende nicht mitnehmen
+        b -= 1
+    return a, b
+
+
+def line_rects(pt: PageText, start: int, end: int) -> list[fitz.Rect]:
+    """Ein Rechteck je Zeile für die Zeichen [start, end) (Markierung zeichnen)."""
+    rects: list[fitz.Rect] = []
+    cur_line = None
+    for i in range(max(0, start), min(end, len(pt.text))):
+        if pt.text[i] == " " and (i == start or i == end - 1 or pt.lines[i] != pt.lines[i - 1]):
+            continue
+        if pt.lines[i] != cur_line:
+            rects.append(fitz.Rect(pt.boxes[i]))
+            cur_line = pt.lines[i]
+        else:
+            rects[-1] |= pt.boxes[i]
+    return rects
+
+
+def text_range(pt: PageText, start: int, end: int) -> str:
+    """Text der Zeichen [start, end), Zeilenwechsel als Zeilenumbruch."""
+    out: list[str] = []
+    for i in range(max(0, start), min(end, len(pt.text))):
+        ch = pt.text[i]
+        if ch == " " and i + 1 < len(pt.text) and pt.lines[i + 1] != pt.lines[i]:
+            ch = "\n"  # das eingefügte Leerzeichen am Zeilenende
+        out.append(ch)
+    return "".join(out).strip(" ")
+
+
 def find_in_page(pt: PageText, page_index: int, query: str) -> list[SearchHit]:
     """Alle Fundstellen von `query` (Groß-/Kleinschreibung egal, auch bei Umlauten)."""
     q = _normalize_query(query)
@@ -606,16 +678,7 @@ def find_in_page(pt: PageText, page_index: int, query: str) -> list[SearchHit]:
     start = pt.lower.find(q)
     while start >= 0:
         end = start + len(q)
-        rects: list[fitz.Rect] = []
-        cur_line = None
-        for i in range(start, end):
-            if pt.text[i] == " " and (i == start or i == end - 1 or pt.lines[i] != pt.lines[i - 1]):
-                continue
-            if pt.lines[i] != cur_line:
-                rects.append(fitz.Rect(pt.boxes[i]))
-                cur_line = pt.lines[i]
-            else:
-                rects[-1] |= pt.boxes[i]
+        rects = line_rects(pt, start, end)
         if rects:
             hits.append(SearchHit(page_index, rects))
         start = pt.lower.find(q, end)

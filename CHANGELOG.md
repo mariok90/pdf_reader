@@ -10,6 +10,14 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
+## [1.7.0] - 2026-12-22
+
+### Neu
+- **Text markieren und kopieren**: Text einfach mit der Maus markieren (über Zeilen und Seiten hinweg),
+  **Doppelklick** markiert ein Wort, **Umschalt+Klick** erweitert die Markierung. **Strg+C** oder Rechtsklick →
+  *Kopieren* legt den Text in die Zwischenablage, Zeilenumbrüche bleiben erhalten. **Strg+A** markiert den ganzen
+  Text, **Esc** oder ein Klick daneben hebt die Markierung auf. Über Text wird der Mauszeiger zum Textcursor.
+
 ## [1.6.0] - 2026-12-22
 
 ### Neu
@@ -105,7 +113,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
   weißer Hintergrund wird auf Wunsch entfernt.
 - Windows-EXE und ZIP werden automatisch über GitHub Releases bereitgestellt.
 
-[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.6.0...HEAD
+[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.7.0
 [1.6.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.6.0
 [1.5.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.5.0
 [1.4.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.4.0

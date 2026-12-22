@@ -109,6 +109,7 @@ class MainWindow(QMainWindow):
         self._text_cache: dict[int, core.PageText] = {}  # Seitentext für die Suche
 
         self.view = PdfView(self)
+        self.view.text_cache = self._text_cache  # dieselben Seitentexte für Suche und Markieren
         self.view.currentPageChanged.connect(self._on_page_changed)
         self.view.zoomChanged.connect(self._on_zoom_changed)
         self.view.filesDropped.connect(self._on_files_dropped)
@@ -191,6 +192,10 @@ class MainWindow(QMainWindow):
         self.a_rot_l = A("Nach links drehen", lambda: self.rotate_selected(-90), "Ctrl+Shift+L")
         self.a_rot_r = A("Nach rechts drehen", lambda: self.rotate_selected(90), "Ctrl+Shift+R")
         self.a_undo = A("Rückgängig", self.undo, QKeySequence.StandardKey.Undo)
+        self.a_copy = A("Kopieren", self.copy_text, QKeySequence.StandardKey.Copy,
+                        "Markierten Text kopieren (Text mit der Maus markieren)")
+        self.a_select_all = A("Alles auswählen", self.view.select_all, QKeySequence.StandardKey.SelectAll,
+                              "Den ganzen Text des Dokuments markieren")
         self.a_find = A("Suchen …", self.show_search, QKeySequence.StandardKey.Find,
                         "Text im Dokument suchen (Strg+F)")
         self.a_find_next = A("Weitersuchen", lambda: self.find_step(1), "F3")
@@ -261,6 +266,8 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Bearbeiten")
         m.addAction(self.a_undo)
         m.addSeparator()
+        m.addActions([self.a_copy, self.a_select_all])
+        m.addSeparator()
         m.addActions([self.a_find, self.a_find_next, self.a_find_prev])
         m.addSeparator()
         m.addActions([self.a_delete, self.a_delete_range, self.a_rot_l, self.a_rot_r])
@@ -324,7 +331,7 @@ class MainWindow(QMainWindow):
                               self.a_rot_r, self.a_sign, self.a_zoom_in, self.a_zoom_out, self.a_fit_w,
                               self.a_fit_p, self.a_100, self.a_prev, self.a_next, self.a_first,
                               self.a_last, self.a_next_field, *self.tool_actions.values(), self.a_fill_done,
-                              self.a_find, self.a_find_next, self.a_find_prev]
+                              self.a_find, self.a_find_next, self.a_find_prev, self.a_select_all]
 
     def _build_status(self):
         sb = self.statusBar()
@@ -594,8 +601,16 @@ class MainWindow(QMainWindow):
         self.view.set_search_index(self.view.search_index + step)
         self.search_bar.set_result(self.view.search_index, len(self.view.search_hits))
 
+    def copy_text(self):
+        if self.view.copy_selection():
+            n = len(self.view.selected_text())
+            self.statusBar().showMessage(f"{n} Zeichen kopiert.", 3000)
+        elif self.doc is not None:
+            self.statusBar().showMessage("Zum Kopieren zuerst Text mit der Maus markieren.", 4000)
+
     def _text_changed(self, pages: list[int] | None):
         """Seitentext hat sich geändert: Zwischenspeicher leeren und Treffer neu bestimmen."""
+        self.view.clear_selection()  # Zeichenpositionen stimmen nach Änderungen nicht mehr
         if pages is None:
             self._text_cache.clear()
         else:
