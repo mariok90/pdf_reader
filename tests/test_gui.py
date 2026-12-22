@@ -360,3 +360,34 @@ def test_draw_signature_canvas(qapp):
     im = Image.open(io.BytesIO(c.to_png()))
     assert im.mode == "RGBA" and im.width > im.height
     assert im.getpixel((0, 0))[3] == 0  # Hintergrund transparent
+
+
+def test_finder_file_open_event(qapp, tmp_path):
+    """macOS schickt Dateien aus dem Finder als FileOpen-Ereignis statt als Argument."""
+    from PySide6.QtGui import QFileOpenEvent
+
+    class FakeWin:
+        def __init__(self):
+            self.opened = []
+
+        def raise_(self):
+            pass
+
+        def activateWindow(self):
+            pass
+
+        def open_path(self, p):
+            self.opened.append(p)
+
+    class FakeApp:
+        window = None
+        pending: list = []
+
+    fake = FakeApp()
+    fake.pending = []
+    pdf = str(tmp_path / "a.pdf")
+    assert appmod.PdfApplication.event(fake, QFileOpenEvent(pdf)) is True
+    assert fake.pending == [pdf]
+    fake.window = FakeWin()
+    assert appmod.PdfApplication.event(fake, QFileOpenEvent(pdf)) is True
+    assert fake.window.opened == [pdf]

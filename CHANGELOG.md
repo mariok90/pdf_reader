@@ -10,6 +10,14 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
+## [1.4.0] - 2026-12-22
+
+### Neu
+- **Mac-Version**: den PDF-Reader gibt es jetzt auch als Mac-App (`PDFReader-…-mac-apple-silicon.dmg` für Macs mit
+  Apple-Chip, `PDFReader-…-mac-intel.dmg` für Intel-Macs) auf der Release-Seite.
+- Auf dem Mac öffnen sich PDFs per Doppelklick, über *Öffnen mit* oder durch Ziehen auf das Dock-Symbol im
+  PDF-Reader. *Hilfe → Als Standard-PDF-Programm festlegen …* erklärt, wie er dort zum Standard wird.
+
 ## [1.3.0] - 2026-11-30
 
 ### Neu
