@@ -458,6 +458,7 @@ class PdfView(QGraphicsView):
         super().__init__(parent)
         self.setScene(QGraphicsScene(self))
         self.setBackgroundBrush(QColor("#5f6368"))
+        self.page_border = QColor("#3c4043")
         self.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         self.setDragMode(QGraphicsView.DragMode.NoDrag)
         self.setRenderHints(QPainter.RenderHint.SmoothPixmapTransform | QPainter.RenderHint.Antialiasing)
@@ -539,7 +540,7 @@ class PdfView(QGraphicsView):
         max_w = 0.0
         for page in self.doc:
             w, h = page.rect.width * self.zoom, page.rect.height * self.zoom
-            bg = scene.addRect(QRectF(-w / 2, y, w, h), QPen(QColor("#3c4043")), QBrush(Qt.GlobalColor.white))
+            bg = scene.addRect(QRectF(-w / 2, y, w, h), QPen(self.page_border), QBrush(Qt.GlobalColor.white))
             pix = QGraphicsPixmapItem(bg)
             pix.setPos(-w / 2, y)
             pix.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
@@ -557,6 +558,13 @@ class PdfView(QGraphicsView):
                 self._place_overlay(it, st[0], fitz.Point(st[1].x0, st[1].y0))
         self._build_field_items()
         self._render_timer.start()
+
+    def set_colors(self, canvas: QColor, page_border: QColor) -> None:
+        """Farben hinter und um die Seiten (für helles und dunkles Design)."""
+        self.setBackgroundBrush(canvas)
+        self.page_border = QColor(page_border)
+        for bg in self._bg_items:
+            bg.setPen(QPen(self.page_border))
 
     def page_scene_rect(self, index: int) -> QRectF:
         return self._bg_items[index].rect()
