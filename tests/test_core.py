@@ -147,10 +147,28 @@ def test_password(tmp_path):
     assert core.open_pdf(p, "geheim").page_count == 1
 
 
-# PyMuPDF 1.x ist die einzige fertig gebaute Version für Intel-Macs. Damit lassen sich Optionsfelder in der
-# Testdatei nicht als gemeinsame Gruppe anlegen, die Gruppen-Prüfungen laufen dort deshalb nicht.
+# PyMuPDF 1.x ist die einzige fertig gebaute Version für Intel-Macs. Es legt Optionsfelder nicht als
+# gemeinsame Gruppe an (und scheitert an eingeschalteten), deshalb wird die Gruppe dort von Hand gebaut.
 OLD_PYMUPDF = int(fitz.VersionBind.split(".")[0]) < 2
-needs_radio_groups = pytest.mark.skipif(OLD_PYMUPDF, reason="Optionsgruppen brauchen PyMuPDF 2 zum Anlegen")
+
+
+def _group_radios(doc, xrefs, name, states, selected):
+    """Fasst einzelne Optionsfelder zu einer Gruppe „name“ zusammen, wie sie echte Formulare haben."""
+    parent = doc.get_new_xref()
+    kids = " ".join(f"{x} 0 R" for x in xrefs)
+    doc.update_object(parent, f"<< /FT /Btn /Ff 49152 /T ({name}) /Kids [{kids}] /V /{selected} >>")
+    for x, state in zip(xrefs, states):
+        ap = doc.xref_get_key(x, "AP/N")[1].replace("/Yes", f"/{state}")
+        doc.xref_set_key(x, "AP/N", ap)
+        doc.xref_set_key(x, "AS", f"/{state}" if state == selected else "/Off")
+        for key in ("T", "FT", "Ff", "V"):
+            doc.xref_set_key(x, key, "null")
+        doc.xref_set_key(x, "Parent", f"{parent} 0 R")
+    cat = doc.pdf_catalog()
+    kind, fields = doc.xref_get_key(cat, "AcroForm/Fields")
+    for x in xrefs:
+        fields = fields.replace(f"{x} 0 R", "")
+    doc.xref_set_key(cat, "AcroForm/Fields", fields[:-1] + f" {parent} 0 R]")
 
 
 def make_form(path):
@@ -172,19 +190,15 @@ def make_form(path):
         add(fitz.PDF_WIDGET_TYPE_RADIOBUTTON, "Anrede", (100, 250, 114, 264), field_value=True)
         add(fitz.PDF_WIDGET_TYPE_RADIOBUTTON, "Anrede", (150, 250, 164, 264), field_value=False)
     else:
-        # PyMuPDF 1.x (einzige fertige Version für Intel-Macs) scheitert beim Anlegen eines eingeschalteten
-        # Optionsfelds, deshalb erst aus anlegen und dann einschalten.
         add(fitz.PDF_WIDGET_TYPE_RADIOBUTTON, "Anrede", (100, 250, 114, 264), field_value=False)
         add(fitz.PDF_WIDGET_TYPE_RADIOBUTTON, "Anrede", (150, 250, 164, 264), field_value=False)
-        first = next(page.widgets(types=[fitz.PDF_WIDGET_TYPE_RADIOBUTTON]))
-        first.field_value = first.on_state()
-        first.update()
+        radios = [w.xref for w in page.widgets(types=[fitz.PDF_WIDGET_TYPE_RADIOBUTTON])]
+        _group_radios(doc, radios, "Anrede", ["Herr", "Frau"], "Herr")
     add(fitz.PDF_WIDGET_TYPE_COMBOBOX, "Land", (100, 280, 250, 300), choice_values=["Deutschland", "Österreich"])
     doc.save(path)
     return path
 
 
-@needs_radio_groups
 def test_form_fields_fill_and_save(tmp_path):
     doc = core.open_pdf(make_form(tmp_path / "form.pdf"))
     fields = core.form_fields(doc)

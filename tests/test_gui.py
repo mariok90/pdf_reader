@@ -11,7 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from pdfreader import app as appmod
-from tests.test_core import make_pdf, make_png, needs_radio_groups
+from tests.test_core import make_pdf, make_png
 
 
 @pytest.fixture(scope="module")
@@ -178,7 +178,6 @@ def test_open_image_becomes_unsaved_pdf(win, qapp, tmp_path):
     assert win.path is None and win.dirty and win.doc.page_count == 1
 
 
-@needs_radio_groups
 def test_fill_form_fields(win, qapp, tmp_path):
     from PySide6.QtTest import QTest
     from tests.test_core import make_form
