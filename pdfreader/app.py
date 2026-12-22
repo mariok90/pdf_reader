@@ -45,6 +45,7 @@ from .dialogs import (
     draw_new_signature,
     signature_icon,
 )
+from .updater import Updater
 from .viewer import PdfView, render_page
 
 APP_NAME = "PDF-Reader"
@@ -123,6 +124,7 @@ class MainWindow(QMainWindow):
         self._thumb_timer.setInterval(0)
         self._thumb_timer.timeout.connect(self._render_thumb_batch)
 
+        self.updater = Updater(self, __version__, self.settings, self._prepare_update)
         self._build_actions()
         self.fill_bar = self._build_fill_bar()
         self._refresh_signatures()
@@ -275,6 +277,13 @@ class MainWindow(QMainWindow):
 
         m = mb.addMenu("&Hilfe")
         m.addAction(self._act("Als Standard-PDF-Programm festlegen …", self._set_as_default))
+        m.addSeparator()
+        self.a_update_check = A("Nach Updates suchen …", self.updater.check_now)
+        self.a_update_auto = A("Beim Start automatisch nach Updates suchen", self.updater.set_auto_enabled)
+        self.a_update_auto.setCheckable(True)
+        self.a_update_auto.setChecked(self.updater.auto_enabled())
+        m.addActions([self.a_update_check, self.a_update_auto])
+        m.addSeparator()
         m.addAction(self._act("Über …", self._about))
 
         tb = QToolBar("Werkzeuge", self)
@@ -1152,6 +1161,13 @@ class MainWindow(QMainWindow):
                           f"<b>{APP_NAME}</b> {__version__}<br>Privater PDF-Reader und -Editor.<br>"
                           f"PyMuPDF {fitz.VersionBind} · Qt (PySide6)")
 
+    def _prepare_update(self) -> bool:
+        """Vor dem Update: Änderungen sichern oder verwerfen. False = Update abbrechen."""
+        if not self._ask_save_changes():
+            return False
+        self.dirty = False  # beim Beenden für das Update nicht noch einmal fragen
+        return True
+
     def closeEvent(self, event):
         if not self._ask_save_changes():
             event.ignore()
@@ -1165,8 +1181,12 @@ def main(argv=None):
     app = QApplication(argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("PrivatePDF")
+    if "--selftest-network" in argv:  # nur für den automatischen Build-Test
+        from .updater import network_selftest
+        return network_selftest()
     win = MainWindow()
     win.show()
+    win.updater.check_on_startup()
     files = [a for a in argv[1:] if not a.startswith("-")]
     if files:
         QTimer.singleShot(0, lambda: win.open_path(files[0]))

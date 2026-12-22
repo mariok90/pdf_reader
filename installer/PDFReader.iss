@@ -71,3 +71,16 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 Filename: "ms-settings:defaultapps?registeredAppUser={#RegName}"; Description: "Jetzt als Standard-Programm für PDFs festlegen (öffnet die Windows-Einstellungen)"; Flags: postinstall shellexec skipifsilent nowait; Check: not IsAdminInstallMode
 Filename: "ms-settings:defaultapps?registeredAppMachine={#RegName}"; Description: "Jetzt als Standard-Programm für PDFs festlegen (öffnet die Windows-Einstellungen)"; Flags: postinstall shellexec skipifsilent nowait; Check: IsAdminInstallMode
 Filename: "{app}\{#AppExe}"; Description: "PDF-Reader starten"; Flags: postinstall nowait skipifsilent unchecked
+; Update aus der App heraus (still, mit /STARTAPP): danach die App wieder starten
+Filename: "{app}\{#AppExe}"; Flags: nowait; Check: StartAppRequested
+
+[Code]
+function StartAppRequested: Boolean;
+var
+  i: Integer;
+begin
+  Result := False;
+  for i := 1 to ParamCount do
+    if CompareText(ParamStr(i), '/STARTAPP') = 0 then
+      Result := True;
+end;

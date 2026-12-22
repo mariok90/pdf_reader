@@ -29,7 +29,7 @@ jobs:
         shell: bash
         run: python scripts/release_notes.py "$RELEASE_TAG" > release_notes.md
       - run: pip install -r requirements.txt pyinstaller pytest
-      - run: python -m pytest -q tests/test_core.py
+      - run: python -m pytest -q tests/test_core.py tests/test_updater.py tests/test_release.py
 
       # Ordner-Version (startet am schnellsten)
       - run: python -m PyInstaller --noconfirm --clean --windowed --name PDFReader main.py
@@ -68,6 +68,16 @@ jobs:
           $cmd = (Get-ItemProperty "HKCU:\Software\Classes\PDFReader.Document\shell\open\command")."(default)"
           Write-Host "Öffnen-Befehl: $cmd"
           if ($cmd -ne "`"$app`" `"%1`"") { throw "Falscher Öffnen-Befehl" }
+          # HTTPS aus der fertigen EXE (für den Auto-Updater: TLS-Plugin muss mitgepackt sein)
+          $p = Start-Process $app -ArgumentList "--selftest-network" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Netzwerk-Selbsttest der EXE fehlgeschlagen" }
+          # Update wie aus der App: still über die vorhandene Installation, danach startet die App neu
+          Start-Process $setup.FullName -ArgumentList "/SILENT","/SUPPRESSMSGBOXES","/NORESTART","/CLOSEAPPLICATIONS","/CURRENTUSER","/STARTAPP" -Wait
+          Start-Sleep -Seconds 5
+          $running = Get-Process PDFReader -ErrorAction SilentlyContinue
+          if (-not $running) { throw "App wurde nach dem Update nicht neu gestartet" }
+          $running | Stop-Process -Force
+          Start-Sleep -Seconds 2
           Start-Process "$env:LOCALAPPDATA\Programs\PDF-Reader\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
           Start-Sleep -Seconds 3
           if (Test-Path "HKCU:\Software\Classes\PDFReader.Document") { throw "Deinstallation hat Zuordnung nicht entfernt" }

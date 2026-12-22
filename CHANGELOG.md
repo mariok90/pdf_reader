@@ -10,6 +10,15 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
+## [1.5.0] - 2026-12-22
+
+### Neu
+- **Automatische Updates**: beim Start (höchstens einmal am Tag) schaut die App nach einer neuen Version und
+  zeigt, was neu ist. Unter Windows genügt ein Klick auf *Jetzt aktualisieren*: das Update wird geladen, die App
+  schließt sich kurz und startet in der neuen Version wieder. Auf dem Mac wird die passende DMG-Datei geladen und
+  geöffnet. *Hilfe → Nach Updates suchen …* prüft sofort; das automatische Prüfen lässt sich dort abschalten, eine
+  Version lässt sich überspringen.
+
 ## [1.3.0] - 2026-11-30
 
 ### Neu
