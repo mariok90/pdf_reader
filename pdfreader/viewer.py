@@ -358,6 +358,12 @@ class FieldItem(QGraphicsRectItem):
             super().mousePressEvent(event)
 
 
+# Feld-Editoren sehen immer aus wie das Papier darunter: Schriftfarbe ausdrücklich schwarz, sonst nimmt
+# Qt im dunklen Windows-Design die helle Systemschrift und der getippte Text ist auf Weiß unsichtbar.
+EDITOR_STYLE = ("background: #ffffff; color: #000000; border: 2px solid #1a73e8; padding: 0px;"
+                " selection-background-color: #1a73e8; selection-color: #ffffff;")
+
+
 class _FieldLineEdit(QLineEdit):
     def __init__(self, view: "PdfView"):
         super().__init__()
@@ -789,7 +795,7 @@ class PdfView(QGraphicsView):
             else:
                 w.setCurrentIndex(-1)
         w.setFont(font)
-        w.setStyleSheet("background: #ffffff; border: 2px solid #1a73e8; padding: 0px;")
+        w.setStyleSheet(EDITOR_STYLE)
         proxy = self.scene().addWidget(w)
         proxy.setZValue(200)
         proxy.setMinimumSize(0, 0)

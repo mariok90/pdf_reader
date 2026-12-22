@@ -14,7 +14,7 @@ def run(tag):
 def test_current_version_has_changelog():
     r = run(f"v{__version__}")
     assert r.returncode == 0, r.stderr
-    assert "### Neu" in r.stdout
+    assert "### " in r.stdout  # mindestens ein Abschnitt (Neu, Geändert oder Behoben)
 
 
 def test_wrong_version_rejected():
