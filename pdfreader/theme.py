@@ -132,6 +132,14 @@ def stylesheet(t: Theme) -> str:
     QFrame#fillbar QToolButton:checked {{ background: {t.panel}; border: 1px solid {t.accent};
         color: {t.accent_text}; font-weight: 600; }}
 
+    /* --- Suchleiste ---------------------------------------------------- */
+    QFrame#searchbar {{ background: {t.panel}; }}
+    QFrame#searchbar QToolButton {{ border: none; border-radius: 6px; padding: 3px 6px; background: transparent; }}
+    QFrame#searchbar QToolButton:hover {{ background: {t.hover}; }}
+    QFrame#searchbar QLineEdit {{ border: 1px solid {t.line}; border-radius: 7px; padding: 3px 6px;
+        background: {t.raised}; color: {t.text}; }}
+    QFrame#searchbar QLineEdit:focus {{ border: 1px solid {t.accent}; }}
+
     /* --- Seitenleiste und Statusleiste --------------------------------- */
     QListWidget#thumbs {{ background: {t.panel}; border: none; border-right: 1px solid {t.line};
         padding: 8px; outline: 0; }}

@@ -495,6 +495,11 @@ class PdfView(QGraphicsView):
         self.signature_bytes: bytes | None = None
         self.signature_width = 160.0
         self._ghost: QGraphicsItem | None = None  # Vorschau am Mauszeiger
+
+        # Suchtreffer (gelb), der aktuelle orange
+        self.search_hits: list[core.SearchHit] = []
+        self.search_index = -1
+        self._search_items: list[list[QGraphicsRectItem]] = []
         self.viewport().setMouseTracking(True)
 
         self._render_timer = QTimer(self)
@@ -537,6 +542,7 @@ class PdfView(QGraphicsView):
             scene.removeItem(it)
         # Python-Verweise vor scene.clear() lösen, sonst können sie auf gelöschte Qt-Objekte zeigen
         self._field_items = []
+        self._search_items = []
         self._bg_items, self._pix_items, self._rendered = [], [], []
         scene.clear()
         if self.doc is None:
@@ -563,6 +569,7 @@ class PdfView(QGraphicsView):
             if st:
                 self._place_overlay(it, st[0], fitz.Point(st[1].x0, st[1].y0))
         self._build_field_items()
+        self._draw_search()
         self._render_timer.start()
 
     def set_colors(self, canvas: QColor, page_border: QColor) -> None:
@@ -1053,6 +1060,81 @@ class PdfView(QGraphicsView):
                                    color=(c.redF(), c.greenF(), c.blueF())))
         self.clear_overlays()
         return result
+
+    # ------------------------------------------------------------------ Suche
+    SEARCH_COLOR = QColor(255, 213, 0, 90)
+    SEARCH_CURRENT_COLOR = QColor(255, 120, 0, 130)
+
+    def set_search_hits(self, hits: list[core.SearchHit], index: int = -1) -> None:
+        """Treffer markieren; `index` ist der aktuelle Treffer (wird angesprungen)."""
+        self.search_hits = list(hits)
+        self.search_index = index if 0 <= index < len(hits) else -1
+        self._draw_search()
+        if self.search_index >= 0:
+            self._show_hit(self.search_index)
+
+    def set_search_index(self, index: int) -> None:
+        if not self.search_hits:
+            return
+        self.search_index = index % len(self.search_hits)
+        self._recolor_search()
+        self._show_hit(self.search_index)
+
+    def clear_search(self) -> None:
+        self.set_search_hits([])
+
+    def _hit_scene_rects(self, hit: core.SearchHit) -> list[QRectF]:
+        if hit.page >= len(self._bg_items):
+            return []
+        tl = self.page_scene_rect(hit.page).topLeft()
+        z = self.zoom
+        return [QRectF(tl.x() + r.x0 * z, tl.y() + r.y0 * z, r.width * z, r.height * z).adjusted(-1, -1, 1, 1)
+                for r in hit.rects]
+
+    def _draw_search(self) -> None:
+        scene = self.scene()
+        for items in self._search_items:
+            for it in items:
+                if it.scene() is not None:
+                    scene.removeItem(it)
+        self._search_items = []
+        if not self._bg_items:
+            return
+        for hit in self.search_hits:
+            items = []
+            for r in self._hit_scene_rects(hit):
+                it = QGraphicsRectItem(r)
+                it.setPen(QPen(Qt.PenStyle.NoPen))
+                it.setZValue(40)  # unter Formularfeldern und eingefügten Elementen
+                it.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+                it.setAcceptHoverEvents(False)
+                scene.addItem(it)
+                items.append(it)
+            self._search_items.append(items)
+        self._recolor_search()
+
+    def _recolor_search(self) -> None:
+        for i, items in enumerate(self._search_items):
+            color = self.SEARCH_CURRENT_COLOR if i == self.search_index else self.SEARCH_COLOR
+            for it in items:
+                it.setBrush(QBrush(color))
+
+    def _show_hit(self, index: int) -> None:
+        rects = self._hit_scene_rects(self.search_hits[index])
+        if not rects:
+            return
+        r = rects[0]
+        for x in rects[1:]:
+            r = r.united(x)
+        vis = self._visible_scene_rect()
+        margin = 40 / max(self.transform().m22(), 1e-6)
+        if not vis.adjusted(0, margin, 0, -margin).contains(r):
+            # Treffer ins obere Drittel holen, damit man den Zusammenhang darunter sieht
+            top = r.top() - vis.height() / 3
+            sb = self.verticalScrollBar()
+            sb.setValue(int(self.mapFromScene(QPointF(0, top)).y() + sb.value()))
+        self.ensureVisible(r, 60, 20)  # waagrecht (und falls nötig senkrecht) sichtbar machen
+        self._on_scroll()
 
     # ------------------------------------------------------------------ Maus & Tastatur
     def _is_own_item(self, item: QGraphicsItem | None) -> bool:

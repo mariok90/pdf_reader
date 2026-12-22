@@ -289,3 +289,57 @@ def test_signature_library(tmp_path):
     with pytest.raises(Exception):
         lib.add(b"kein bild")
     assert len(lib.entries()) == 1
+
+
+# ---------------------------------------------------------------------------- Textsuche
+def _text_doc():
+    doc = fitz.open()
+    p = doc.new_page()
+    p.insert_text((72, 100), "Größe und ÄRGER über Straße", fontname="helv", fontsize=12)
+    p.insert_text((72, 130), "ärger am Zeilenende", fontname="helv", fontsize=12)
+    p2 = doc.new_page()
+    p2.insert_text((72, 100), "Noch einmal Ärger", fontname="helv", fontsize=12)
+    return doc
+
+
+def test_search_ignores_case_including_umlauts():
+    doc = _text_doc()
+    hits = core.search_text(doc, "ÄrGeR")
+    assert [h.page for h in hits] == [0, 0, 1]
+    assert all(len(h.rects) == 1 for h in hits)
+    assert core.search_text(doc, "straße")[0].page == 0
+    assert core.search_text(doc, "gibt es nicht") == []
+    assert core.search_text(doc, "   ") == []
+
+
+def test_search_hit_rect_covers_word():
+    doc = _text_doc()
+    (hit,) = core.search_text(doc, "größe")
+    words = {w[4]: fitz.Rect(w[:4]) for w in doc[0].get_text("words")}
+    r = hit.rects[0]
+    assert abs(r.x0 - words["Größe"].x0) < 1 and abs(r.x1 - words["Größe"].x1) < 1
+
+
+def test_search_across_line_break_gives_rect_per_line():
+    doc = _text_doc()
+    (hit,) = core.search_text(doc, "über  Straße\nÄRGER am")
+    assert hit.page == 0 and len(hit.rects) == 2
+    assert hit.rects[0].y1 < hit.rects[1].y1
+
+
+def test_search_rects_follow_page_rotation():
+    doc = _text_doc()
+    before = core.search_text(doc, "Größe")[0].rects[0]
+    doc[0].set_rotation(90)
+    after = core.search_text(doc, "Größe")[0].rects[0]
+    assert doc[0].rect.contains(after)
+    assert abs(after.width - before.height) < 1 and abs(after.height - before.width) < 1
+
+
+def test_search_uses_cache():
+    doc = _text_doc()
+    cache = {}
+    assert len(core.search_text(doc, "ärger", cache)) == 3
+    assert set(cache) == {0, 1}
+    cache[1] = core.PageText("", "", [], [])  # Cache wird wirklich benutzt
+    assert len(core.search_text(doc, "ärger", cache)) == 2

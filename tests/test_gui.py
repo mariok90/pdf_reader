@@ -362,6 +362,74 @@ def test_draw_signature_canvas(qapp):
     assert im.getpixel((0, 0))[3] == 0  # Hintergrund transparent
 
 
+def test_search_bar(win, qapp, tmp_path):
+    pdf = make_pdf(tmp_path / "suche.pdf", 4)
+    assert win.open_path(str(pdf))
+    pump(qapp)
+    assert win.search_bar.isHidden()
+    win.a_find.trigger()
+    pump(qapp)
+    assert win.search_bar.isVisible() and win.search_bar.edit.hasFocus()
+
+    QTest.keyClicks(win.search_bar.edit, "seite")
+    QTest.keyClick(win.search_bar.edit, Qt.Key.Key_Return)  # löst die ausstehende Suche sofort aus
+    pump(qapp)
+    view = win.view
+    assert [h.page for h in view.search_hits] == [0, 1, 2, 3]
+    assert view.search_index == 0
+    assert win.search_bar.count_label.text() == "1 von 4 Treffer"
+    assert len(view._search_items) == 4
+
+    QTest.keyClick(win.search_bar.edit, Qt.Key.Key_Return)
+    QTest.keyClick(win.search_bar.edit, Qt.Key.Key_Return)
+    pump(qapp)
+    assert view.search_index == 2 and win.search_bar.count_label.text() == "3 von 4 Treffer"
+    assert view.current_page() == 2  # zum Treffer gescrollt
+    QTest.keyClick(win.search_bar.edit, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+    assert view.search_index == 1
+    win.a_find_prev.trigger()
+    win.a_find_prev.trigger()
+    assert view.search_index == 3  # läuft rundherum
+
+    # Treffer überleben Zoom (Szene wird neu aufgebaut)
+    view.set_zoom(view.zoom * 1.5)
+    assert len(view._search_items) == 4 and all(it.scene() is view.scene() for it in view._search_items[0])
+
+    # Seite löschen: Treffer werden neu bestimmt
+    win._delete([0])
+    pump(qapp)
+    assert [h.page for h in view.search_hits] == [0, 1, 2]
+
+    win.search_bar.edit.setText("gibt es nicht")
+    win.search_bar.flush()
+    assert view.search_hits == [] and win.search_bar.count_label.text() == "Keine Treffer"
+
+    QTest.keyClick(win.search_bar.edit, Qt.Key.Key_Escape)
+    pump(qapp)
+    assert win.search_bar.isHidden() and view._search_items == []
+
+
+def test_search_highlight_does_not_block_form_fields(win, qapp, tmp_path):
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 90), "Name", fontsize=12)
+    w = fitz.Widget()
+    w.field_type = fitz.PDF_WIDGET_TYPE_TEXT
+    w.field_name = "name"
+    w.rect = fitz.Rect(60, 75, 300, 100)
+    page.add_widget(w)
+    path = tmp_path / "formular.pdf"
+    doc.save(path)
+    assert win.open_path(str(path))
+    pump(qapp)
+    win.show_search()
+    win.search_bar.edit.setText("name")
+    win.search_bar.flush()
+    assert len(win.view.search_hits) == 1
+    it = win.view._search_items[0][0]
+    assert it.acceptedMouseButtons() == Qt.MouseButton.NoButton
+
+
 def test_finder_file_open_event(qapp, tmp_path):
     """macOS schickt Dateien aus dem Finder als FileOpen-Ereignis statt als Argument."""
     from PySide6.QtGui import QFileOpenEvent

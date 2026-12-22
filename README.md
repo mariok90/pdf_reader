@@ -6,6 +6,9 @@ Schlanker PDF-Reader und -Editor für Windows und macOS – als Ersatz für Adob
 
 - **Anzeigen**: PDFs öffnen (auch passwortgeschützte), fortlaufend scrollen, Seitenleiste mit Vorschaubildern,
   Zoom (Strg + Mausrad, Strg+1 ganze Seite, Strg+2 Seitenbreite), zuletzt geöffnete Dateien, Datei per Drag & Drop öffnen.
+- **Suchen** (Strg+F): Text im ganzen Dokument finden, Groß-/Kleinschreibung egal (auch bei Umlauten).
+  Alle Treffer sind gelb markiert, der aktuelle orange; **Enter**/**F3** springt zum nächsten,
+  **Umschalt+Enter**/**Umschalt+F3** zum vorherigen, **Esc** schließt die Suche.
 - **Neue PDF zusammenstellen** (Strg+M): beliebig viele PDFs und Bilder (PNG, JPG, BMP, TIFF, WebP …) in einer
   frei sortierbaren Liste zu einer neuen PDF zusammenführen. Bilder werden auf Wunsch auf A4 eingepasst,
   Handyfotos automatisch richtig gedreht.
@@ -30,6 +33,10 @@ Schlanker PDF-Reader und -Editor für Windows und macOS – als Ersatz für Adob
 - Alles, was du setzt (Text, Symbole, Unterschrift), bleibt verschiebbar, über die blaue Ecke größenveränderbar
   und mit **Entf** löschbar, bis du **Fertig** klickst, **Enter** drückst oder speicherst. Danach mit Strg+S
   bzw. Strg+Umschalt+S speichern.
+
+- **Updates**: die App sucht beim Start nach neuen Versionen (abschaltbar unter *Hilfe*). Unter Windows
+  (mit dem Installer installiert) aktualisiert ein Klick auf *Jetzt aktualisieren* alles automatisch,
+  auf dem Mac wird die neue DMG-Datei geladen. Voraussetzung: das Repository ist öffentlich.
 
 Hinweis: Die Unterschrift ist ein eingefügtes Bild, keine kryptografische digitale Signatur.
 

@@ -45,6 +45,8 @@ from .dialogs import (
     signature_icon,
 )
 from .ribbon import Ribbon
+from .searchbar import SearchBar
+from .updater import Updater
 from .viewer import PdfView, render_page
 
 APP_NAME = "PDF-Reader"
@@ -104,6 +106,7 @@ class MainWindow(QMainWindow):
         self.sig_lib = core.SignatureLibrary(signature_folder())
         self._migrate_old_signature()
         self._sig_id: str | None = self.settings.value("sig_current", "") or None
+        self._text_cache: dict[int, core.PageText] = {}  # Seitentext für die Suche
 
         self.view = PdfView(self)
         self.view.currentPageChanged.connect(self._on_page_changed)
@@ -125,14 +128,17 @@ class MainWindow(QMainWindow):
         self._thumb_timer.setInterval(0)
         self._thumb_timer.timeout.connect(self._render_thumb_batch)
 
+        self.updater = Updater(self, __version__, self.settings, self._prepare_update)
         self._build_actions()
         self.fill_bar = self._build_fill_bar()
+        self.search_bar = self._build_search_bar()
         self._refresh_signatures()
 
         right = QWidget()
         rl = QVBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(0)
+        rl.addWidget(self.search_bar)
         rl.addWidget(self.fill_bar)
         rl.addWidget(self.view, 1)
 
@@ -200,6 +206,10 @@ class MainWindow(QMainWindow):
         self.a_rot_l = A("Nach links drehen", lambda: self.rotate_selected(-90), "Ctrl+Shift+L")
         self.a_rot_r = A("Nach rechts drehen", lambda: self.rotate_selected(90), "Ctrl+Shift+R")
         self.a_undo = A("Rückgängig", self.undo, QKeySequence.StandardKey.Undo)
+        self.a_find = A("Suchen …", self.show_search, QKeySequence.StandardKey.Find,
+                        "Text im Dokument suchen (Strg+F)")
+        self.a_find_next = A("Weitersuchen", lambda: self.find_step(1), "F3")
+        self.a_find_prev = A("Rückwärts suchen", lambda: self.find_step(-1), "Shift+F3")
 
         self.a_sign = A("Unterschrift einfügen", self.start_signature, "Ctrl+U",
                         "Unterschrift per Klick auf die Seite setzen – beliebig oft. "
@@ -252,7 +262,7 @@ class MainWindow(QMainWindow):
                      (self.a_extract, "Seiten speichern"), (self.a_delete, "Löschen"),
                      (self.a_rot_l, "⟲ Drehen"), (self.a_rot_r, "⟳ Drehen"),
                      (self.a_sign, "✍ Unterschrift"), (self.a_zoom_out, "−"), (self.a_zoom_in, "+"),
-                     (self.a_fit_w, "Breite"), (self.a_undo, "↶ Rückgängig")):
+                     (self.a_fit_w, "Breite"), (self.a_undo, "↶ Rückgängig"), (self.a_find, "🔍 Suchen")):
             a.setIconText(t)
 
         mb = self.menuBar()
@@ -265,6 +275,8 @@ class MainWindow(QMainWindow):
 
         m = mb.addMenu("&Bearbeiten")
         m.addAction(self.a_undo)
+        m.addSeparator()
+        m.addActions([self.a_find, self.a_find_next, self.a_find_prev])
         m.addSeparator()
         m.addActions([self.a_delete, self.a_delete_range, self.a_rot_l, self.a_rot_r])
 
@@ -293,7 +305,15 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Hilfe")
         self.a_default = self._act("Als Standard-PDF-Programm festlegen …", self._set_as_default)
         self.a_about = self._act("Über …", self._about)
-        m.addActions([self.a_default, self.a_about])
+        self.a_update_check = A("Nach Updates suchen …", self.updater.check_now)
+        self.a_update_auto = A("Beim Start automatisch nach Updates suchen", self.updater.set_auto_enabled)
+        self.a_update_auto.setCheckable(True)
+        self.a_update_auto.setChecked(self.updater.auto_enabled())
+        m.addAction(self.a_default)
+        m.addSeparator()
+        m.addActions([self.a_update_check, self.a_update_auto])
+        m.addSeparator()
+        m.addAction(self.a_about)
 
         # Design (hell/dunkel/wie System)
         self.theme_menu = QMenu("Design", self)
@@ -324,7 +344,8 @@ class MainWindow(QMainWindow):
                               self.a_delete_range, self.a_extract, self.a_split, self.a_rot_l,
                               self.a_rot_r, self.a_sign, self.a_zoom_in, self.a_zoom_out, self.a_fit_w,
                               self.a_fit_p, self.a_100, self.a_prev, self.a_next, self.a_first,
-                              self.a_last, self.a_next_field, *self.tool_actions.values(), self.a_fill_done]
+                              self.a_last, self.a_next_field, *self.tool_actions.values(), self.a_fill_done,
+                              self.a_find, self.a_find_next, self.a_find_prev]
 
     # Symbol je Aktion (Name aus icons.PATHS)
     def _icon_map(self) -> dict[QAction, str]:
@@ -341,7 +362,9 @@ class MainWindow(QMainWindow):
                 self.a_zoom_in: "zoom-in", self.a_zoom_out: "zoom-out", self.a_fit_w: "move-horizontal",
                 self.a_fit_p: "fullscreen", self.a_100: "percent", self.a_first: "chevrons-up",
                 self.a_prev: "chevron-up", self.a_next: "chevron-down", self.a_last: "chevrons-down",
-                self.a_theme: "sun-moon", self.a_default: "pin", self.a_about: "info"}
+                self.a_theme: "sun-moon", self.a_default: "pin", self.a_about: "info",
+                self.a_find: "search", self.a_find_next: "chevron-down", self.a_find_prev: "chevron-up",
+                self.a_update_check: "refresh-cw", self.a_update_auto: "search-check"}
 
     def _build_ribbon(self):
         r = self.ribbon = Ribbon(self)
@@ -356,7 +379,10 @@ class MainWindow(QMainWindow):
                         (self.a_sign_add, "Aus Bild …"), (self.a_sign_draw, "Zeichnen …"),
                         (self.a_sign_manage, "Verwalten …"), (self.a_fill_done, "Fertig"),
                         (self.a_next_field, "Nächstes Feld"), (self.a_highlight, "Felder hervorheben"),
-                        (self.a_default, "Als Standard festlegen"), (self.a_about, "Über")):
+                        (self.a_default, "Als Standard festlegen"), (self.a_about, "Über"),
+                        (self.a_find, "Suchen"), (self.a_find_next, "Weitersuchen"),
+                        (self.a_find_prev, "Rückwärts suchen"), (self.a_update_check, "Nach Updates suchen"),
+                        (self.a_update_auto, "Automatisch nach Updates suchen")):
             a.setIconText(text)
 
         tab = r.add_tab("Datei")
@@ -366,6 +392,10 @@ class MainWindow(QMainWindow):
         g.small(self.a_save_as)
         g.small(self.a_recent, self.recent_menu, split=False)
         g.small(self.a_close)
+        g.finish()
+        g = r.add_group(tab, "Updates")
+        g.big(self.a_update_check)
+        g.small(self.a_update_auto)
         g.finish()
         g = r.add_group(tab, "Programm")
         g.small(self.a_default)
@@ -395,6 +425,8 @@ class MainWindow(QMainWindow):
         g.small(self.a_zoom_out)
         g.small(self.a_fit_w)
         g.finish()
+        g = r.add_group(tab, "Suchen")
+        g.big(self.a_find)
 
         tab = r.add_tab("Seiten")
         g = r.add_group(tab, "Zusammenstellen")
@@ -438,6 +470,11 @@ class MainWindow(QMainWindow):
         g.small(self.a_fit_w)
         g.small(self.a_fit_p)
         g.finish()
+        g = r.add_group(tab, "Suchen")
+        g.big(self.a_find)
+        g.small(self.a_find_next)
+        g.small(self.a_find_prev)
+        g.finish()
         g = r.add_group(tab, "Blättern")
         g.small(self.a_first)
         g.small(self.a_prev)
@@ -447,6 +484,7 @@ class MainWindow(QMainWindow):
         g = r.add_group(tab, "Darstellung")
         g.big(self.a_theme, self.theme_menu, split=False)
 
+        r.corner_button(self.a_find)
         r.corner_button(self.a_save)
         r.corner_button(self.a_undo)
         r.corner_button(self.a_theme, self.theme_menu)
@@ -561,6 +599,15 @@ class MainWindow(QMainWindow):
         self.view.fill_color = QColor(self.fill_color.currentData())
         return bar
 
+    def _build_search_bar(self) -> SearchBar:
+        bar = SearchBar(self)
+        bar.searchChanged.connect(lambda _t: self.run_search())
+        bar.nextRequested.connect(lambda: self.find_step(1))
+        bar.prevRequested.connect(lambda: self.find_step(-1))
+        bar.closed.connect(self.hide_search)
+        bar.hide()
+        return bar
+
     # ================================================================== Zustand
     def _update_ui(self):
         has = self.doc is not None
@@ -599,12 +646,16 @@ class MainWindow(QMainWindow):
         self.path = path
         self.dirty = dirty
         self._undo.clear()
+        self._text_cache.clear()
+        self.view.clear_search()
         self.view.set_document(doc)
         self._rebuild_thumbs()
         if doc is not None:
             QTimer.singleShot(0, self.view.fit_width)
         self._update_ui()
         n_fields = len(self.view.editable_field_indices())
+        if doc is not None and self.search_bar.isVisible() and self.search_bar.text().strip():
+            self.run_search()
         if n_fields:
             self.statusBar().showMessage(
                 f"Dieses Dokument hat {n_fields} ausfüllbare Felder – einfach hineinklicken. "
@@ -614,6 +665,7 @@ class MainWindow(QMainWindow):
         """Nach jeder Bearbeitung aufrufen."""
         self.dirty = True
         self.view.refresh(pages)
+        self._text_changed(pages)
         if pages is None:
             self._rebuild_thumbs()
         else:
@@ -643,8 +695,77 @@ class MainWindow(QMainWindow):
         old.close()
         self.view.set_document(self.doc, keep_position=True)
         self.dirty = True
+        self._text_changed(None)
         self._rebuild_thumbs()
         self._update_ui()
+
+    # ================================================================== Suchen
+    def show_search(self):
+        if self.doc is None:
+            return
+        self.search_bar.show()
+        self.search_bar.focus_input()
+        if self.search_bar.text().strip() and not self.view.search_hits:
+            self.run_search()
+
+    def hide_search(self):
+        self.search_bar.hide()
+        self.view.clear_search()
+        self.search_bar.set_result(None)
+        self.view.setFocus()
+
+    def run_search(self, jump: bool = True) -> int:
+        """Sucht den Text der Suchleiste im ganzen Dokument; gibt die Trefferzahl zurück.
+        Mit `jump` wird der erste Treffer ab der aktuellen Seite angesprungen."""
+        query = self.search_bar.text()
+        if self.doc is None or not query.strip():
+            self.view.clear_search()
+            self.search_bar.set_result(None)
+            return 0
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            hits = core.search_text(self.doc, query, self._text_cache)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not hits:
+            self.view.clear_search()
+            self.search_bar.set_result(0, 0)
+            return 0
+        if jump:
+            cur = self.view.current_page()
+            index = next((i for i, h in enumerate(hits) if h.page >= cur), 0)
+            self.view.set_search_hits(hits, index)
+        else:
+            old = self.view.search_index
+            self.view.set_search_hits(hits)
+            self.view.search_index = min(max(old, 0), len(hits) - 1)
+            self.view._recolor_search()
+        self.search_bar.set_result(self.view.search_index, len(hits))
+        return len(hits)
+
+    def find_step(self, step: int):
+        if self.doc is None:
+            return
+        if not self.search_bar.isVisible() or not self.search_bar.text().strip():
+            self.show_search()
+            return
+        if self.search_bar.flush():
+            return
+        if not self.view.search_hits:
+            self.run_search()
+            return
+        self.view.set_search_index(self.view.search_index + step)
+        self.search_bar.set_result(self.view.search_index, len(self.view.search_hits))
+
+    def _text_changed(self, pages: list[int] | None):
+        """Seitentext hat sich geändert: Zwischenspeicher leeren und Treffer neu bestimmen."""
+        if pages is None:
+            self._text_cache.clear()
+        else:
+            for p in pages:
+                self._text_cache.pop(p, None)
+        if self.view.search_hits or (self.search_bar.isVisible() and self.search_bar.text().strip()):
+            self.run_search(jump=False)
 
     # ================================================================== Vorschaubilder
     def _rebuild_thumbs(self):
@@ -1311,6 +1432,13 @@ class MainWindow(QMainWindow):
                           f"<b>{APP_NAME}</b> {__version__}<br>Privater PDF-Reader und -Editor.<br>"
                           f"PyMuPDF {fitz.VersionBind} · Qt (PySide6)")
 
+    def _prepare_update(self) -> bool:
+        """Vor dem Update: Änderungen sichern oder verwerfen. False = Update abbrechen."""
+        if not self._ask_save_changes():
+            return False
+        self.dirty = False  # beim Beenden für das Update nicht noch einmal fragen
+        return True
+
     def closeEvent(self, event):
         if not self._ask_save_changes():
             event.ignore()
@@ -1347,9 +1475,13 @@ def main(argv=None):
     app = PdfApplication(argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("PrivatePDF")
+    if "--selftest-network" in argv:  # nur für den automatischen Build-Test
+        from .updater import network_selftest
+        return network_selftest()
     win = MainWindow()
     app.window = win
     win.show()
+    win.updater.check_on_startup()
     # macOS hängt beim Start aus dem Finder ein -psn_…-Argument an, das wird hier mit ausgefiltert.
     files = [a for a in argv[1:] if not a.startswith("-")] + app.pending
     app.pending.clear()

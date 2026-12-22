@@ -21,6 +21,23 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
   Auf dem Mac bleibt die Menüleiste oben am Bildschirm.
 - Seitenvorschauen werden beim Auswählen nicht mehr bläulich eingefärbt.
 
+## [1.6.0] - 2026-12-22
+
+### Neu
+- **Suchen im Dokument** (Strg+F oder *🔍 Suchen*): durchsucht alle Seiten, Groß-/Kleinschreibung egal, auch bei
+  Umlauten. Alle Treffer werden gelb markiert, der aktuelle orange, mit Trefferzahl („3 von 12 Treffer“).
+  **Enter**/**F3** springt zum nächsten Treffer, **Umschalt+Enter**/**Umschalt+F3** zum vorherigen, **Esc**
+  schließt die Suche. Funktioniert auch über Zeilenumbrüche hinweg und auf gedrehten Seiten.
+
+## [1.5.0] - 2026-12-22
+
+### Neu
+- **Automatische Updates**: beim Start (höchstens einmal am Tag) schaut die App nach einer neuen Version und
+  zeigt, was neu ist. Unter Windows genügt ein Klick auf *Jetzt aktualisieren*: das Update wird geladen, die App
+  schließt sich kurz und startet in der neuen Version wieder. Auf dem Mac wird die passende DMG-Datei geladen und
+  geöffnet. *Hilfe → Nach Updates suchen …* prüft sofort; das automatische Prüfen lässt sich dort abschalten, eine
+  Version lässt sich überspringen.
+
 ## [1.4.0] - 2026-12-22
 
 ### Neu
@@ -99,7 +116,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
   weißer Hintergrund wird auf Wunsch entfernt.
 - Windows-EXE und ZIP werden automatisch über GitHub Releases bereitgestellt.
 
-[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.4.0...HEAD
+[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.6.0
+[1.5.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.5.0
 [1.4.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.4.0
 [1.3.1]: https://github.com/mariok90/pdf_reader/releases/tag/v1.3.1
 [1.3.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.3.0

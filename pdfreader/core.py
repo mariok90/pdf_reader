@@ -541,6 +541,100 @@ def draw_symbol(doc: fitz.Document, page_index: int, kind: str, rect: fitz.Rect 
     shape.commit()
 
 
+# ---------------------------------------------------------------------------- Textsuche
+@dataclass
+class PageText:
+    """Text einer Seite mit Position jedes Zeichens (in Koordinaten der angezeigten Seite).
+
+    Leerraum ist auf ein Leerzeichen zusammengefasst, Zeilenumbrüche zählen als Leerzeichen.
+    `lower` hat dieselbe Länge wie `text`, damit Treffer direkt auf Zeichen abbildbar sind."""
+    text: str
+    lower: str
+    boxes: list[fitz.Rect]
+    lines: list[int]  # laufende Zeilennummer je Zeichen
+
+
+@dataclass
+class SearchHit:
+    page: int
+    rects: list[fitz.Rect]  # ein Rechteck je Zeile, über die der Treffer läuft
+
+
+def _fold(ch: str) -> str:
+    low = ch.lower()
+    return low if len(low) == 1 else ch
+
+
+def page_text(page: fitz.Page) -> PageText:
+    chars: list[str] = []
+    boxes: list[fitz.Rect] = []
+    lines: list[int] = []
+    mat = page.rotation_matrix
+    line_no = 0
+    raw = page.get_text("rawdict", flags=fitz.TEXT_MEDIABOX_CLIP)
+    for block in raw.get("blocks", []):
+        for line in block.get("lines", []):
+            line_no += 1
+            if chars and chars[-1] != " ":  # Zeilenwechsel wie ein Leerzeichen behandeln
+                chars.append(" ")
+                boxes.append(boxes[-1])
+                lines.append(lines[-1])
+            for span in line.get("spans", []):
+                for c in span.get("chars", []):
+                    ch = c["c"]
+                    if ch.isspace() or ch == "\u00ad":  # weiches Trennzeichen ignorieren
+                        if ch == "\u00ad" or not chars or chars[-1] == " ":
+                            continue
+                        ch = " "
+                    chars.append(ch)
+                    boxes.append(fitz.Rect(c["bbox"]) * mat)
+                    lines.append(line_no)
+    text = "".join(chars)
+    return PageText(text, "".join(_fold(c) for c in text), boxes, lines)
+
+
+def _normalize_query(query: str) -> str:
+    return "".join(_fold(c) for c in " ".join(query.split()))
+
+
+def find_in_page(pt: PageText, page_index: int, query: str) -> list[SearchHit]:
+    """Alle Fundstellen von `query` (Groß-/Kleinschreibung egal, auch bei Umlauten)."""
+    q = _normalize_query(query)
+    hits: list[SearchHit] = []
+    if not q:
+        return hits
+    start = pt.lower.find(q)
+    while start >= 0:
+        end = start + len(q)
+        rects: list[fitz.Rect] = []
+        cur_line = None
+        for i in range(start, end):
+            if pt.text[i] == " " and (i == start or i == end - 1 or pt.lines[i] != pt.lines[i - 1]):
+                continue
+            if pt.lines[i] != cur_line:
+                rects.append(fitz.Rect(pt.boxes[i]))
+                cur_line = pt.lines[i]
+            else:
+                rects[-1] |= pt.boxes[i]
+        if rects:
+            hits.append(SearchHit(page_index, rects))
+        start = pt.lower.find(q, end)
+    return hits
+
+
+def search_text(doc: fitz.Document, query: str, cache: dict[int, PageText] | None = None) -> list[SearchHit]:
+    """Durchsucht alle Seiten. `cache` (Seite -> PageText) spart das erneute Auslesen."""
+    hits: list[SearchHit] = []
+    for i in range(doc.page_count):
+        pt = cache.get(i) if cache is not None else None
+        if pt is None:
+            pt = page_text(doc[i])
+            if cache is not None:
+                cache[i] = pt
+        hits.extend(find_in_page(pt, i, query))
+    return hits
+
+
 def save_pdf(doc: fitz.Document, path: str | os.PathLike) -> None:
     """Speichert sicher: erst in eine temporäre Datei, dann ersetzen."""
     path = Path(path)
