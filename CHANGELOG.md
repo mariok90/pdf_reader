@@ -10,6 +10,15 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
+## [1.5.0] - 2026-12-22
+
+### Neu
+- **Automatische Updates**: beim Start (höchstens einmal am Tag) schaut die App nach einer neuen Version und
+  zeigt, was neu ist. Unter Windows genügt ein Klick auf *Jetzt aktualisieren*: das Update wird geladen, die App
+  schließt sich kurz und startet in der neuen Version wieder. Auf dem Mac wird die passende DMG-Datei geladen und
+  geöffnet. *Hilfe → Nach Updates suchen …* prüft sofort; das automatische Prüfen lässt sich dort abschalten, eine
+  Version lässt sich überspringen.
+
 ## [1.4.0] - 2026-12-22
 
 ### Neu
@@ -88,7 +97,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
   weißer Hintergrund wird auf Wunsch entfernt.
 - Windows-EXE und ZIP werden automatisch über GitHub Releases bereitgestellt.
 
-[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.4.0...HEAD
+[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.5.0
 [1.4.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.4.0
 [1.3.1]: https://github.com/mariok90/pdf_reader/releases/tag/v1.3.1
 [1.3.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.3.0

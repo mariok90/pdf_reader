@@ -28,6 +28,10 @@ Schlanker PDF-Reader und -Editor für Windows und macOS – als Ersatz für Adob
   und mit **Entf** löschbar, bis du **Fertig** klickst, **Enter** drückst oder speicherst. Danach mit Strg+S
   bzw. Strg+Umschalt+S speichern.
 
+- **Updates**: die App sucht beim Start nach neuen Versionen (abschaltbar unter *Hilfe*). Unter Windows
+  (mit dem Installer installiert) aktualisiert ein Klick auf *Jetzt aktualisieren* alles automatisch,
+  auf dem Mac wird die neue DMG-Datei geladen. Voraussetzung: das Repository ist öffentlich.
+
 Hinweis: Die Unterschrift ist ein eingefügtes Bild, keine kryptografische digitale Signatur.
 
 ## Starten
