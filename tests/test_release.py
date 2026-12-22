@@ -8,7 +8,8 @@ SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "release_notes.py"
 
 
 def run(tag):
-    return subprocess.run([sys.executable, str(SCRIPT), tag], capture_output=True, text=True)
+    return subprocess.run([sys.executable, str(SCRIPT), tag], capture_output=True, text=True,
+                          encoding="utf-8")  # Changelog enthält Emojis; Windows nimmt sonst cp1252
 
 
 def test_current_version_has_changelog():
