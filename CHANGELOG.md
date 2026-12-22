@@ -10,6 +10,14 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
+## [1.6.0] - 2026-12-22
+
+### Neu
+- **Suchen im Dokument** (Strg+F oder *🔍 Suchen*): durchsucht alle Seiten, Groß-/Kleinschreibung egal, auch bei
+  Umlauten. Alle Treffer werden gelb markiert, der aktuelle orange, mit Trefferzahl („3 von 12 Treffer“).
+  **Enter**/**F3** springt zum nächsten Treffer, **Umschalt+Enter**/**Umschalt+F3** zum vorherigen, **Esc**
+  schließt die Suche. Funktioniert auch über Zeilenumbrüche hinweg und auf gedrehten Seiten.
+
 ## [1.5.0] - 2026-12-22
 
 ### Neu
@@ -97,7 +105,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
   weißer Hintergrund wird auf Wunsch entfernt.
 - Windows-EXE und ZIP werden automatisch über GitHub Releases bereitgestellt.
 
-[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.5.0...HEAD
+[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.6.0
 [1.5.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.5.0
 [1.4.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.4.0
 [1.3.1]: https://github.com/mariok90/pdf_reader/releases/tag/v1.3.1

@@ -45,6 +45,7 @@ from .dialogs import (
     draw_new_signature,
     signature_icon,
 )
+from .searchbar import SearchBar
 from .updater import Updater
 from .viewer import PdfView, render_page
 
@@ -105,6 +106,7 @@ class MainWindow(QMainWindow):
         self.sig_lib = core.SignatureLibrary(signature_folder())
         self._migrate_old_signature()
         self._sig_id: str | None = self.settings.value("sig_current", "") or None
+        self._text_cache: dict[int, core.PageText] = {}  # Seitentext für die Suche
 
         self.view = PdfView(self)
         self.view.currentPageChanged.connect(self._on_page_changed)
@@ -128,12 +130,14 @@ class MainWindow(QMainWindow):
         self.updater = Updater(self, __version__, self.settings, self._prepare_update)
         self._build_actions()
         self.fill_bar = self._build_fill_bar()
+        self.search_bar = self._build_search_bar()
         self._refresh_signatures()
 
         right = QWidget()
         rl = QVBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(0)
+        rl.addWidget(self.search_bar)
         rl.addWidget(self.fill_bar)
         rl.addWidget(self.view, 1)
 
@@ -187,6 +191,10 @@ class MainWindow(QMainWindow):
         self.a_rot_l = A("Nach links drehen", lambda: self.rotate_selected(-90), "Ctrl+Shift+L")
         self.a_rot_r = A("Nach rechts drehen", lambda: self.rotate_selected(90), "Ctrl+Shift+R")
         self.a_undo = A("Rückgängig", self.undo, QKeySequence.StandardKey.Undo)
+        self.a_find = A("Suchen …", self.show_search, QKeySequence.StandardKey.Find,
+                        "Text im Dokument suchen (Strg+F)")
+        self.a_find_next = A("Weitersuchen", lambda: self.find_step(1), "F3")
+        self.a_find_prev = A("Rückwärts suchen", lambda: self.find_step(-1), "Shift+F3")
 
         self.a_sign = A("Unterschrift einfügen", self.start_signature, "Ctrl+U",
                         "Unterschrift per Klick auf die Seite setzen – beliebig oft. "
@@ -239,7 +247,7 @@ class MainWindow(QMainWindow):
                      (self.a_extract, "Seiten speichern"), (self.a_delete, "Löschen"),
                      (self.a_rot_l, "⟲ Drehen"), (self.a_rot_r, "⟳ Drehen"),
                      (self.a_sign, "✍ Unterschrift"), (self.a_zoom_out, "−"), (self.a_zoom_in, "+"),
-                     (self.a_fit_w, "Breite"), (self.a_undo, "↶ Rückgängig")):
+                     (self.a_fit_w, "Breite"), (self.a_undo, "↶ Rückgängig"), (self.a_find, "🔍 Suchen")):
             a.setIconText(t)
 
         mb = self.menuBar()
@@ -252,6 +260,8 @@ class MainWindow(QMainWindow):
 
         m = mb.addMenu("&Bearbeiten")
         m.addAction(self.a_undo)
+        m.addSeparator()
+        m.addActions([self.a_find, self.a_find_next, self.a_find_prev])
         m.addSeparator()
         m.addActions([self.a_delete, self.a_delete_range, self.a_rot_l, self.a_rot_r])
 
@@ -306,12 +316,15 @@ class MainWindow(QMainWindow):
             sign_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         tb.addSeparator()
         tb.addActions([self.a_zoom_out, self.a_zoom_in, self.a_fit_w])
+        tb.addSeparator()
+        tb.addAction(self.a_find)
 
         self._edit_actions = [self.a_save, self.a_save_as, self.a_close, self.a_append, self.a_delete,
                               self.a_delete_range, self.a_extract, self.a_split, self.a_rot_l,
                               self.a_rot_r, self.a_sign, self.a_zoom_in, self.a_zoom_out, self.a_fit_w,
                               self.a_fit_p, self.a_100, self.a_prev, self.a_next, self.a_first,
-                              self.a_last, self.a_next_field, *self.tool_actions.values(), self.a_fill_done]
+                              self.a_last, self.a_next_field, *self.tool_actions.values(), self.a_fill_done,
+                              self.a_find, self.a_find_next, self.a_find_prev]
 
     def _build_status(self):
         sb = self.statusBar()
@@ -404,6 +417,15 @@ class MainWindow(QMainWindow):
         self.view.fill_color = QColor(self.fill_color.currentData())
         return bar
 
+    def _build_search_bar(self) -> SearchBar:
+        bar = SearchBar(self)
+        bar.searchChanged.connect(lambda _t: self.run_search())
+        bar.nextRequested.connect(lambda: self.find_step(1))
+        bar.prevRequested.connect(lambda: self.find_step(-1))
+        bar.closed.connect(self.hide_search)
+        bar.hide()
+        return bar
+
     @staticmethod
     def _style_fill_bar(bar: QFrame) -> None:
         """Hintergrund aus dem System-Farbschema ableiten (leicht in Akzentfarbe getönt),
@@ -461,12 +483,16 @@ class MainWindow(QMainWindow):
         self.path = path
         self.dirty = dirty
         self._undo.clear()
+        self._text_cache.clear()
+        self.view.clear_search()
         self.view.set_document(doc)
         self._rebuild_thumbs()
         if doc is not None:
             QTimer.singleShot(0, self.view.fit_width)
         self._update_ui()
         n_fields = len(self.view.editable_field_indices())
+        if doc is not None and self.search_bar.isVisible() and self.search_bar.text().strip():
+            self.run_search()
         if n_fields:
             self.statusBar().showMessage(
                 f"Dieses Dokument hat {n_fields} ausfüllbare Felder – einfach hineinklicken. "
@@ -476,6 +502,7 @@ class MainWindow(QMainWindow):
         """Nach jeder Bearbeitung aufrufen."""
         self.dirty = True
         self.view.refresh(pages)
+        self._text_changed(pages)
         if pages is None:
             self._rebuild_thumbs()
         else:
@@ -505,8 +532,77 @@ class MainWindow(QMainWindow):
         old.close()
         self.view.set_document(self.doc, keep_position=True)
         self.dirty = True
+        self._text_changed(None)
         self._rebuild_thumbs()
         self._update_ui()
+
+    # ================================================================== Suchen
+    def show_search(self):
+        if self.doc is None:
+            return
+        self.search_bar.show()
+        self.search_bar.focus_input()
+        if self.search_bar.text().strip() and not self.view.search_hits:
+            self.run_search()
+
+    def hide_search(self):
+        self.search_bar.hide()
+        self.view.clear_search()
+        self.search_bar.set_result(None)
+        self.view.setFocus()
+
+    def run_search(self, jump: bool = True) -> int:
+        """Sucht den Text der Suchleiste im ganzen Dokument; gibt die Trefferzahl zurück.
+        Mit `jump` wird der erste Treffer ab der aktuellen Seite angesprungen."""
+        query = self.search_bar.text()
+        if self.doc is None or not query.strip():
+            self.view.clear_search()
+            self.search_bar.set_result(None)
+            return 0
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            hits = core.search_text(self.doc, query, self._text_cache)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not hits:
+            self.view.clear_search()
+            self.search_bar.set_result(0, 0)
+            return 0
+        if jump:
+            cur = self.view.current_page()
+            index = next((i for i, h in enumerate(hits) if h.page >= cur), 0)
+            self.view.set_search_hits(hits, index)
+        else:
+            old = self.view.search_index
+            self.view.set_search_hits(hits)
+            self.view.search_index = min(max(old, 0), len(hits) - 1)
+            self.view._recolor_search()
+        self.search_bar.set_result(self.view.search_index, len(hits))
+        return len(hits)
+
+    def find_step(self, step: int):
+        if self.doc is None:
+            return
+        if not self.search_bar.isVisible() or not self.search_bar.text().strip():
+            self.show_search()
+            return
+        if self.search_bar.flush():
+            return
+        if not self.view.search_hits:
+            self.run_search()
+            return
+        self.view.set_search_index(self.view.search_index + step)
+        self.search_bar.set_result(self.view.search_index, len(self.view.search_hits))
+
+    def _text_changed(self, pages: list[int] | None):
+        """Seitentext hat sich geändert: Zwischenspeicher leeren und Treffer neu bestimmen."""
+        if pages is None:
+            self._text_cache.clear()
+        else:
+            for p in pages:
+                self._text_cache.pop(p, None)
+        if self.view.search_hits or (self.search_bar.isVisible() and self.search_bar.text().strip()):
+            self.run_search(jump=False)
 
     # ================================================================== Vorschaubilder
     def _rebuild_thumbs(self):
