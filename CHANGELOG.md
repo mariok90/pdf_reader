@@ -10,7 +10,7 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
-## [1.5.0] - 2026-12-22
+## [1.6.0] - 2026-12-22
 
 ### Neu
 - **Suchen im Dokument** (Strg+F oder *🔍 Suchen*): durchsucht alle Seiten, Groß-/Kleinschreibung egal, auch bei
