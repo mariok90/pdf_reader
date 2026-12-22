@@ -46,6 +46,7 @@ from .dialogs import (
     signature_icon,
 )
 from .searchbar import SearchBar
+from .updater import Updater
 from .viewer import PdfView, render_page
 
 APP_NAME = "PDF-Reader"
@@ -57,7 +58,8 @@ TOOL_LABELS = {"text": "T  Text", "check": "✓  Haken", "cross": "✗  Kreuz", 
 
 
 def signature_folder() -> Path:
-    """Ordner der gespeicherten Unterschriften (Windows: %LOCALAPPDATA%\\PrivatePDF\\PDFReader\\Unterschriften)."""
+    """Ordner der gespeicherten Unterschriften (Windows: %LOCALAPPDATA%\\PrivatePDF\\PDFReader\\Unterschriften,
+    macOS: ~/Library/Application Support/PrivatePDF/PDFReader/Unterschriften)."""
     base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)
     return Path(base or Path.home()) / "PrivatePDF" / "PDFReader" / "Unterschriften"
 
@@ -125,6 +127,7 @@ class MainWindow(QMainWindow):
         self._thumb_timer.setInterval(0)
         self._thumb_timer.timeout.connect(self._render_thumb_batch)
 
+        self.updater = Updater(self, __version__, self.settings, self._prepare_update)
         self._build_actions()
         self.fill_bar = self._build_fill_bar()
         self.search_bar = self._build_search_bar()
@@ -285,6 +288,13 @@ class MainWindow(QMainWindow):
 
         m = mb.addMenu("&Hilfe")
         m.addAction(self._act("Als Standard-PDF-Programm festlegen …", self._set_as_default))
+        m.addSeparator()
+        self.a_update_check = A("Nach Updates suchen …", self.updater.check_now)
+        self.a_update_auto = A("Beim Start automatisch nach Updates suchen", self.updater.set_auto_enabled)
+        self.a_update_auto.setCheckable(True)
+        self.a_update_auto.setChecked(self.updater.auto_enabled())
+        m.addActions([self.a_update_check, self.a_update_auto])
+        m.addSeparator()
         m.addAction(self._act("Über …", self._about))
 
         tb = QToolBar("Werkzeuge", self)
@@ -1221,8 +1231,16 @@ class MainWindow(QMainWindow):
         box.exec()
 
     def _set_as_default(self):
+        if sys.platform == "darwin":
+            QMessageBox.information(
+                self, APP_NAME,
+                "So wird der PDF-Reader auf dem Mac zum Standard für PDFs:<br><br>"
+                "Im Finder eine PDF mit Rechtsklick (bzw. Control-Klick) anklicken → "
+                "<i>Informationen</i> → unter <b>Öffnen mit</b> <b>PDF-Reader</b> wählen → "
+                "<b>Alle ändern …</b> → <i>Fortfahren</i>.")
+            return
         if sys.platform != "win32":
-            QMessageBox.information(self, APP_NAME, "Das geht nur unter Windows.")
+            QMessageBox.information(self, APP_NAME, "Das geht nur unter Windows und macOS.")
             return
         scope = winintegration.registration_scope()
         if scope is None:
@@ -1248,6 +1266,13 @@ class MainWindow(QMainWindow):
                           f"<b>{APP_NAME}</b> {__version__}<br>Privater PDF-Reader und -Editor.<br>"
                           f"PyMuPDF {fitz.VersionBind} · Qt (PySide6)")
 
+    def _prepare_update(self) -> bool:
+        """Vor dem Update: Änderungen sichern oder verwerfen. False = Update abbrechen."""
+        if not self._ask_save_changes():
+            return False
+        self.dirty = False  # beim Beenden für das Update nicht noch einmal fragen
+        return True
+
     def closeEvent(self, event):
         if not self._ask_save_changes():
             event.ignore()
@@ -1256,16 +1281,46 @@ class MainWindow(QMainWindow):
         event.accept()
 
 
+class PdfApplication(QApplication):
+    """Fängt unter macOS das Öffnen von Dateien aus dem Finder ab (Doppelklick, „Öffnen mit“,
+    Ablegen auf dem Dock-Symbol). macOS übergibt die Datei nicht als Argument, sondern als Ereignis."""
+
+    def __init__(self, argv):
+        super().__init__(argv)
+        self.window = None
+        self.pending: list[str] = []
+
+    def event(self, e):
+        if e.type() == QEvent.Type.FileOpen:
+            path = e.file()
+            if path:
+                if self.window is None:
+                    self.pending.append(path)
+                else:
+                    self.window.raise_()
+                    self.window.activateWindow()
+                    self.window.open_path(path)
+            return True
+        return super().event(e)
+
+
 def main(argv=None):
     argv = sys.argv if argv is None else argv
-    app = QApplication(argv)
+    app = PdfApplication(argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("PrivatePDF")
+    if "--selftest-network" in argv:  # nur für den automatischen Build-Test
+        from .updater import network_selftest
+        return network_selftest()
     win = MainWindow()
+    app.window = win
     win.show()
-    files = [a for a in argv[1:] if not a.startswith("-")]
+    win.updater.check_on_startup()
+    # macOS hängt beim Start aus dem Finder ein -psn_…-Argument an, das wird hier mit ausgefiltert.
+    files = [a for a in argv[1:] if not a.startswith("-")] + app.pending
+    app.pending.clear()
     if files:
-        QTimer.singleShot(0, lambda: win.open_path(files[0]))
+        QTimer.singleShot(0, lambda: win.open_path(files[-1]))
     return app.exec()
 
 

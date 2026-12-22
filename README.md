@@ -1,6 +1,6 @@
 # PDF-Reader (privat)
 
-Schlanker PDF-Reader und -Editor für Windows – als Ersatz für Adobe Acrobat für die Alltagsaufgaben.
+Schlanker PDF-Reader und -Editor für Windows und macOS – als Ersatz für Adobe Acrobat für die Alltagsaufgaben.
 
 ## Funktionen
 
@@ -31,6 +31,10 @@ Schlanker PDF-Reader und -Editor für Windows – als Ersatz für Adobe Acrobat 
   und mit **Entf** löschbar, bis du **Fertig** klickst, **Enter** drückst oder speicherst. Danach mit Strg+S
   bzw. Strg+Umschalt+S speichern.
 
+- **Updates**: die App sucht beim Start nach neuen Versionen (abschaltbar unter *Hilfe*). Unter Windows
+  (mit dem Installer installiert) aktualisiert ein Klick auf *Jetzt aktualisieren* alles automatisch,
+  auf dem Mac wird die neue DMG-Datei geladen. Voraussetzung: das Repository ist öffentlich.
+
 Hinweis: Die Unterschrift ist ein eingefügtes Bild, keine kryptografische digitale Signatur.
 
 ## Starten
@@ -48,6 +52,21 @@ Hinweis: Die Unterschrift ist ein eingefügtes Bild, keine kryptografische digit
 Später geht das auch über *Hilfe → Als Standard-PDF-Programm festlegen …* im Programm oder per Rechtsklick auf
 eine PDF → *Öffnen mit* → *Andere App auswählen* → *PDF-Reader* → *Immer*.
 Windows erlaubt Programmen nicht, sich selbst ungefragt als Standard einzutragen, deshalb ist dieser eine Klick nötig.
+
+### Auf dem Mac
+
+1. Unter [Releases](https://github.com/mariok90/pdf_reader/releases) die passende DMG laden:
+   `…-mac-apple-silicon.dmg` für Macs mit Apple-Chip (M1 und neuer), `…-mac-intel.dmg` für Intel-Macs
+   (steht unter  → *Über diesen Mac*).
+2. DMG öffnen und **PDF-Reader** auf **Programme** ziehen.
+3. Beim ersten Start meldet macOS, dass die App nicht geöffnet werden kann, weil sie nicht von Apple beglaubigt
+   ist: *Fertig* klicken, *Systemeinstellungen → Datenschutz & Sicherheit* öffnen, nach unten scrollen und bei
+   „PDF-Reader“ *Dennoch öffnen* klicken. Das ist nur einmal nötig.
+4. Als Standard für PDFs: im Finder eine PDF mit Control-Klick → *Informationen* → *Öffnen mit*: **PDF-Reader** →
+   *Alle ändern …*.
+
+Unterschriften liegen auf dem Mac unter `~/Library/Application Support/PrivatePDF/PDFReader/Unterschriften`.
+Selbst bauen: `APP_VERSION=1.4.0 pyinstaller --noconfirm installer/PDFReader-macos.spec` ergibt `dist/PDF-Reader.app`.
 
 **Oder aus dem Quellcode:**
 
