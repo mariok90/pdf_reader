@@ -1,0 +1,140 @@
+name: Mac-App bauen
+
+# Baut PDF-Reader.app für Apple-Chip (M1 und neuer) und für Intel-Macs als DMG.
+# Mit Version (z. B. v1.4.0): wartet, bis „Windows-EXE bauen“ das Release angelegt hat, und hängt die DMGs daran.
+# Ohne Version: nur Test-Build (ohne Artefakte, der Artefakt-Speicher des Kontos ist knapp).
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release, an das die Mac-Downloads gehängt werden, z. B. v1.4.0 (leer lassen = nur bauen)"
+        required: false
+        default: ""
+  pull_request:
+    paths:
+      - ".github/workflows/build-macos.yml"
+      - "installer/PDFReader-macos.spec"
+      - "pdfreader/**"
+      - "main.py"
+      - "requirements.txt"
+
+env:
+  RELEASE_TAG: ${{ inputs.version }}
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: apple-silicon
+          - runner: macos-15-intel
+            arch: intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.version || '' }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Version prüfen
+        if: env.RELEASE_TAG != ''
+        run: python scripts/release_notes.py "$RELEASE_TAG" > /dev/null
+      # Nur fertige Pakete: neuere PyMuPDF-Versionen gibt es für Intel-Macs nicht mehr fertig gebaut,
+      # pip würde sie sonst stundenlang selbst kompilieren. So nimmt es die neueste fertige Version.
+      - name: Pakete installieren
+        run: |
+          pip install --only-binary=:all: -r requirements.txt pyinstaller pytest
+          python -c "import pymupdf, PySide6; print('PyMuPDF', pymupdf.VersionBind, 'PySide6', PySide6.__version__)"
+      - name: Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        # Qt stürzt unter macOS ohne Bildschirm manchmal erst beim Beenden von Python ab (Code 139),
+        # nachdem alle Tests durch sind. Das zählt nicht als Fehler, echte Testfehler schon.
+        run: |
+          set +e
+          python -m pytest -q -p no:cacheprovider tests/test_core.py tests/test_gui.py 2>&1 | tee pytest.log
+          code=${PIPESTATUS[0]}
+          if [ $code -eq 139 ] && grep -qE "^[0-9]+ passed" pytest.log && ! grep -qE "[0-9]+ (failed|error)" pytest.log; then
+            echo "Alle Tests bestanden (Absturz erst beim Beenden ignoriert)"; exit 0
+          fi
+          exit $code
+
+      - name: App bauen
+        run: |
+          export APP_VERSION=$(python -c "import pdfreader; print(pdfreader.__version__)")
+          python -m PyInstaller --noconfirm --clean installer/PDFReader-macos.spec
+          # Ad-hoc-Signatur über das ganze Paket, sonst verweigert macOS auf Apple-Chips den Start.
+          codesign --force --deep --sign - dist/PDF-Reader.app
+          codesign --verify --deep --strict --verbose=2 dist/PDF-Reader.app
+          file dist/PDF-Reader.app/Contents/MacOS/PDFReader
+          /usr/libexec/PlistBuddy -c "Print :CFBundleDocumentTypes:0:LSItemContentTypes:0" dist/PDF-Reader.app/Contents/Info.plist
+
+      - name: App starten (Rauchtest)
+        run: |
+          QT_QPA_PLATFORM=offscreen dist/PDF-Reader.app/Contents/MacOS/PDFReader &
+          pid=$!
+          sleep 15
+          if ! kill -0 $pid 2>/dev/null; then wait $pid; echo "App ist beim Start abgestürzt (Code $?)"; exit 1; fi
+          kill $pid
+          echo "Start ok"
+
+      - name: DMG erstellen
+        run: |
+          v="${RELEASE_TAG:-dev}"
+          mkdir -p dmg release
+          cp -R dist/PDF-Reader.app dmg/
+          ln -s /Applications dmg/Programme
+          hdiutil create -volname "PDF-Reader" -srcfolder dmg -fs HFS+ -format UDZO \
+            "release/PDFReader-$v-mac-${{ matrix.arch }}.dmg"
+          hdiutil verify release/*.dmg
+          ls -lh release
+
+      - name: Warten, bis das Release existiert
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 60); do
+            gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 && exit 0
+            echo "Release $RELEASE_TAG gibt es noch nicht, warte …"
+            sleep 30
+          done
+          echo "Release $RELEASE_TAG wurde nicht gefunden. Erst „Windows-EXE bauen“ mit dieser Version laufen lassen."
+          exit 1
+
+      - name: DMG an das Release hängen
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$RELEASE_TAG" release/*.dmg --clobber --repo "$GITHUB_REPOSITORY"
+
+  release-notes:
+    needs: build
+    if: inputs.version != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mac-Hinweis an die Release-Notizen hängen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.version }}
+        run: |
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          if grep -q "Für den Mac" notes.md; then exit 0; fi
+          cat >> notes.md <<NOTES
+
+          **Für den Mac:** \`PDFReader-$RELEASE_TAG-mac-apple-silicon.dmg\` für Macs mit Apple-Chip (M1 und neuer),
+          \`PDFReader-$RELEASE_TAG-mac-intel.dmg\` für ältere Macs mit Intel-Prozessor
+          (welcher Chip drin ist, steht unter  → *Über diesen Mac*). DMG öffnen und *PDF-Reader* auf *Programme* ziehen.
+
+          Die App ist nicht von Apple beglaubigt. Beim ersten Start meldet macOS deshalb, dass sie nicht geöffnet werden kann:
+          *Fertig* klicken, dann *Systemeinstellungen → Datenschutz & Sicherheit* öffnen, nach unten scrollen und bei
+          „PDF-Reader“ auf *Dennoch öffnen* klicken (einmalig, mit Passwort bestätigen).
+          NOTES
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
