@@ -48,8 +48,10 @@ jobs:
         run: python scripts/release_notes.py "$RELEASE_TAG" > /dev/null
       # Nur fertige Pakete: neuere PyMuPDF-Versionen gibt es für Intel-Macs nicht mehr fertig gebaut,
       # pip würde sie sonst stundenlang selbst kompilieren. So nimmt es die neueste fertige Version.
-      - run: pip install --only-binary=:all: -r requirements.txt pyinstaller pytest
-      - run: python -c "import pymupdf, PySide6; print('PyMuPDF', pymupdf.VersionBind, '· PySide6', PySide6.__version__)"
+      - name: Pakete installieren
+        run: |
+          pip install --only-binary=:all: -r requirements.txt pyinstaller pytest
+          python -c "import pymupdf, PySide6; print('PyMuPDF', pymupdf.VersionBind, 'PySide6', PySide6.__version__)"
       - name: Tests
         env:
           QT_QPA_PLATFORM: offscreen
