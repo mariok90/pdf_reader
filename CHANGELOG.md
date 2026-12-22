@@ -10,6 +10,14 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
+## [1.5.0] - 2026-12-22
+
+### Neu
+- **Suchen im Dokument** (Strg+F oder *🔍 Suchen*): durchsucht alle Seiten, Groß-/Kleinschreibung egal, auch bei
+  Umlauten. Alle Treffer werden gelb markiert, der aktuelle orange, mit Trefferzahl („3 von 12 Treffer“).
+  **Enter**/**F3** springt zum nächsten Treffer, **Umschalt+Enter**/**Umschalt+F3** zum vorherigen, **Esc**
+  schließt die Suche. Funktioniert auch über Zeilenumbrüche hinweg und auf gedrehten Seiten.
+
 ## [1.3.0] - 2026-11-30
 
 ### Neu
