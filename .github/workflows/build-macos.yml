@@ -46,7 +46,10 @@ jobs:
       - name: Version prüfen
         if: env.RELEASE_TAG != ''
         run: python scripts/release_notes.py "$RELEASE_TAG" > /dev/null
-      - run: pip install -r requirements.txt pyinstaller pytest
+      # Nur fertige Pakete: neuere PyMuPDF-Versionen gibt es für Intel-Macs nicht mehr fertig gebaut,
+      # pip würde sie sonst stundenlang selbst kompilieren. So nimmt es die neueste fertige Version.
+      - run: pip install --only-binary=:all: -r requirements.txt pyinstaller pytest
+      - run: python -c "import pymupdf, PySide6; print('PyMuPDF', pymupdf.VersionBind, '· PySide6', PySide6.__version__)"
       - name: Tests
         env:
           QT_QPA_PLATFORM: offscreen
