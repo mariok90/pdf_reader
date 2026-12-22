@@ -10,6 +10,12 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
+## [1.3.1] - 2026-12-22
+
+### Behoben
+- Beim Ausfüllen von Formularfeldern war der getippte Text im dunklen Windows-Design unsichtbar (helle Schrift
+  auf weißem Feld) und erschien erst nach dem Verlassen des Feldes. Die Schrift im Feld ist jetzt immer schwarz.
+
 ## [1.3.0] - 2026-11-30
 
 ### Neu
@@ -74,7 +80,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
   weißer Hintergrund wird auf Wunsch entfernt.
 - Windows-EXE und ZIP werden automatisch über GitHub Releases bereitgestellt.
 
-[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.3.0...HEAD
+[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/mariok90/pdf_reader/releases/tag/v1.3.1
 [1.3.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.3.0
 [1.2.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.2.0
 [1.1.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.1.0
