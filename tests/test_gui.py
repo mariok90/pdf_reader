@@ -391,3 +391,36 @@ def test_finder_file_open_event(qapp, tmp_path):
     fake.window = FakeWin()
     assert appmod.PdfApplication.event(fake, QFileOpenEvent(pdf)) is True
     assert fake.window.opened == [pdf]
+
+
+def test_field_editor_text_visible_in_dark_mode(win, qapp, tmp_path):
+    """Im dunklen Design muss getippter Text im Feld dunkel auf Weiß erscheinen."""
+    from PySide6.QtGui import QColor, QPalette
+    from tests.test_core import make_form
+    old = qapp.palette()
+    dark = QPalette(old)
+    for role, col in ((QPalette.ColorRole.Text, "#ffffff"), (QPalette.ColorRole.Base, "#202020"),
+                      (QPalette.ColorRole.WindowText, "#ffffff"), (QPalette.ColorRole.Window, "#202020")):
+        dark.setColor(role, QColor(col))
+    qapp.setPalette(dark)
+    try:
+        win.open_path(str(make_form(tmp_path / "form.pdf")))
+        pump(qapp)
+        for index in (0, 1):  # einzeiliges und mehrzeiliges Textfeld
+            win.view.activate_field(index)
+            ed = win.view.editor_widget()
+            if index == 0:
+                ed.setText("WWWWWWWW")
+                ed.deselect()
+            else:
+                ed.setPlainText("WWWWWWWW")
+            pump(qapp)
+            img = ed.grab().toImage()
+            dark_pixels = sum(QColor(img.pixel(x, y)).lightness() < 100
+                              for x in range(4, img.width() - 4) for y in range(4, img.height() - 4))
+            win.view.close_editor(True)
+            pump(qapp)
+            # Der Textcursor allein sind nur wenige dunkle Pixel; acht „W“ sind deutlich mehr
+            assert dark_pixels > 60, f"Feld {index}: getippter Text nicht sichtbar ({dark_pixels})"
+    finally:
+        qapp.setPalette(old)
