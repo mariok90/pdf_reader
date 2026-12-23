@@ -148,6 +148,14 @@ def stylesheet(t: Theme) -> str:
     QListWidget#thumbs::item:hover {{ background: {t.hover}; }}
     QListWidget#thumbs::item:selected {{ background: {t.accent_soft}; color: {t.accent_text};
         border: 2px solid {t.accent}; font-weight: 600; }}
+    QWidget#commentPanel {{ background: {t.panel}; }}
+    QWidget#commentPanel QLabel {{ color: {t.text}; background: transparent; }}
+    QListWidget#comments {{ background: {t.panel}; border: none; outline: 0; color: {t.text}; }}
+    QListWidget#comments::item {{ border-radius: 8px; padding: 6px; margin-bottom: 2px;
+        border: 1px solid {t.line}; background: {t.raised}; color: {t.text}; }}
+    QListWidget#comments::item:hover {{ background: {t.hover}; }}
+    QListWidget#comments::item:selected {{ background: {t.accent_soft}; color: {t.accent_text};
+        border: 1px solid {t.accent}; }}
     QSplitter::handle {{ background: {t.line}; }}
     QStatusBar {{ background: {t.panel}; border-top: 1px solid {t.line}; color: {t.muted}; }}
     QStatusBar QLabel {{ color: {t.muted}; padding: 0 4px; }}

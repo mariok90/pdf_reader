@@ -378,3 +378,36 @@ def test_line_rects_one_per_line():
     _doc, pt = _two_lines()
     rects = core.line_rects(pt, pt.text.index("eins"), pt.text.index("hier") + 4)
     assert len(rects) == 2 and rects[0].y1 < rects[1].y1
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_comments(rotation):
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 100), "Hallo Welt", fontname="helv", fontsize=14)
+    page.set_rotation(rotation)
+    pt = core.page_text(page)
+    rects = core.line_rects(pt, 0, 5)
+    xh = core.add_markup(doc, 0, "highlight", rects, (1, 1, 0))
+    xn = core.add_note(doc, 0, (200, 200), "Notiz äöü", (1, 0.8, 0.2))
+    xi = core.add_ink(doc, 0, [[(100, 300), (150, 350), (200, 310)]], (0, 0, 1), 3)
+    assert core.add_markup(doc, 0, "underline", [], (0, 0, 0)) is None
+    cs = core.comments(doc)
+    assert [(c.kind, c.xref) for c in cs] == [("highlight", xh), ("note", xn), ("ink", xi)]
+    h, n, i = cs
+    # Positionen in Anzeige-Koordinaten, wie hineingegeben
+    assert all(abs(a - b) < 0.5 for a, b in zip(h.rects[0], rects[0]))
+    assert h.marked_text == "Hallo" and n.content == "Notiz äöü" and n.rect.contains(fitz.Point(200, 200))
+    assert i.rect.contains(fitz.Point(150, 330))
+    assert core.comment_at(cs, rects[0].tl + (1, 1)).xref == xh
+    assert core.comment_at(cs, (200, 200)).xref == xn
+    assert core.comment_at(cs, (500, 700)) is None
+    core.set_comment_text(doc, 0, xh, "Wichtig")
+    core.set_comment_color(doc, 0, xh, (0, 1, 0))
+    h2 = core.comments(doc)[0]
+    assert h2.content == "Wichtig" and h2.color == pytest.approx((0, 1, 0))
+    core.delete_comment(doc, 0, xn)
+    assert [c.kind for c in core.comments(doc)] == ["highlight", "ink"]
+    # überlebt Speichern/Laden
+    doc2 = core.restore(core.snapshot(doc))
+    assert [c.kind for c in core.comments(doc2)] == ["highlight", "ink"]
