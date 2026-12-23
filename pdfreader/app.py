@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__, core, icons, theme, winintegration
+from . import __version__, core, icons, ocr, theme, winintegration
 from .dialogs import (
     OPEN_FILTER,
     MergeDialog,
@@ -213,6 +213,8 @@ class MainWindow(QMainWindow):
                               "Den ganzen Text des Dokuments markieren")
         self.a_find = A("Suchen …", self.show_search, QKeySequence.StandardKey.Find,
                         "Text im Dokument suchen (Strg+F)")
+        self.a_ocr = A("Text erkennen (OCR) …", self.recognize_text, None,
+                       "Text in eingescannten Seiten erkennen, damit er durchsuchbar und kopierbar wird")
         self.a_find_next = A("Weitersuchen", lambda: self.find_step(1), "F3")
         self.a_find_prev = A("Rückwärts suchen", lambda: self.find_step(-1), "Shift+F3")
 
@@ -291,6 +293,8 @@ class MainWindow(QMainWindow):
         m.addActions([self.a_merge, self.a_append])
         m.addSeparator()
         m.addActions([self.a_extract, self.a_split])
+        m.addSeparator()
+        m.addAction(self.a_ocr)
 
         m = mb.addMenu("Aus&füllen")
         m.addActions([self.tool_actions[t] for t in self.view.TOOLS if t != "signature"])
@@ -352,7 +356,7 @@ class MainWindow(QMainWindow):
                               self.a_rot_r, self.a_sign, self.a_zoom_in, self.a_zoom_out, self.a_fit_w,
                               self.a_fit_p, self.a_100, self.a_prev, self.a_next, self.a_first,
                               self.a_last, self.a_next_field, *self.tool_actions.values(), self.a_fill_done,
-                              self.a_find, self.a_find_next, self.a_find_prev, self.a_select_all]
+                              self.a_find, self.a_find_next, self.a_find_prev, self.a_select_all, self.a_ocr]
 
     # Symbol je Aktion (Name aus icons.PATHS)
     def _icon_map(self) -> dict[QAction, str]:
@@ -372,7 +376,7 @@ class MainWindow(QMainWindow):
                 self.a_theme: "sun-moon", self.a_default: "pin", self.a_about: "info",
                 self.a_find: "search", self.a_find_next: "chevron-down", self.a_find_prev: "chevron-up",
                 self.a_update_check: "refresh-cw", self.a_update_auto: "search-check",
-                self.a_copy: "copy", self.a_select_all: "text-select"}
+                self.a_copy: "copy", self.a_select_all: "text-select", self.a_ocr: "scan-text"}
 
     def _build_ribbon(self):
         r = self.ribbon = Ribbon(self)
@@ -390,7 +394,7 @@ class MainWindow(QMainWindow):
                         (self.a_default, "Als Standard festlegen"), (self.a_about, "Über"),
                         (self.a_find, "Suchen"), (self.a_find_next, "Weitersuchen"),
                         (self.a_find_prev, "Rückwärts suchen"), (self.a_update_check, "Nach Updates suchen"),
-                        (self.a_update_auto, "Automatisch nach Updates suchen")):
+                        (self.a_update_auto, "Automatisch nach Updates suchen"), (self.a_ocr, "Text erkennen")):
             a.setIconText(text)
 
         tab = r.add_tab("Datei")
@@ -437,6 +441,8 @@ class MainWindow(QMainWindow):
         g.finish()
         g = r.add_group(tab, "Suchen")
         g.big(self.a_find)
+        g.small(self.a_ocr)  # Scans durchsuchbar machen
+        g.finish()
 
         tab = r.add_tab("Seiten")
         g = r.add_group(tab, "Zusammenstellen")
@@ -454,6 +460,8 @@ class MainWindow(QMainWindow):
         g.finish()
         g = r.add_group(tab, "Verlauf")
         g.big(self.a_undo)
+        g = r.add_group(tab, "Scan")
+        g.big(self.a_ocr)
 
         tab = r.add_tab("Ausfüllen && Unterschreiben")
         g = r.add_group(tab, "Setzen")
@@ -670,6 +678,9 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 f"Dieses Dokument hat {n_fields} ausfüllbare Felder – einfach hineinklicken. "
                 "Tab springt zum nächsten Feld.", 10000)
+        elif doc is not None and ocr.looks_scanned(doc):
+            self.statusBar().showMessage(
+                "Diese PDF ist ein Scan ohne Text. Mit „Text erkennen“ (Reiter Start) wird sie durchsuchbar.", 10000)
 
     def _changed(self, pages: list[int] | None = None):
         """Nach jeder Bearbeitung aufrufen."""
@@ -766,6 +777,11 @@ class MainWindow(QMainWindow):
             return
         self.view.set_search_index(self.view.search_index + step)
         self.search_bar.set_result(self.view.search_index, len(self.view.search_hits))
+
+    def recognize_text(self):
+        """Texterkennung (OCR) für eingescannte Seiten."""
+        from .ocrdialog import run_ocr
+        run_ocr(self)
 
     def copy_text(self):
         if self.view.copy_selection():
@@ -1496,6 +1512,9 @@ def main(argv=None):
     if "--selftest-network" in argv:  # nur für den automatischen Build-Test
         from .updater import network_selftest
         return network_selftest()
+    if "--selftest-ocr" in argv:  # nur für den automatischen Build-Test
+        from .ocr import selftest
+        return selftest()
     win = MainWindow()
     app.window = win
     win.show()

@@ -29,7 +29,16 @@ jobs:
         shell: bash
         run: python scripts/release_notes.py "$RELEASE_TAG" > release_notes.md
       - run: pip install -r requirements.txt pyinstaller pytest
-      - run: python -m pytest -q tests/test_core.py tests/test_updater.py tests/test_release.py
+      # Deutsche Texterkennung von Windows nachinstallieren (auf deutschen PCs meist schon vorhanden),
+      # damit der OCR-Test mit Deutsch läuft. Klappt das nicht, testet er mit der vorhandenen Sprache.
+      - name: Windows-Texterkennung für Deutsch
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          Get-WindowsCapability -Online -Name "Language.OCR*" | Where-Object State -eq Installed | Format-Table Name, State
+          Add-WindowsCapability -Online -Name "Language.OCR~~~de-DE~0.0.1.0" | Format-Table
+      - run: python -m pytest -q -rs tests/test_core.py tests/test_updater.py tests/test_release.py tests/test_ocr.py
 
       # Ordner-Version (startet am schnellsten)
       - run: python -m PyInstaller --noconfirm --clean --windowed --name PDFReader main.py
@@ -74,6 +83,14 @@ jobs:
           if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "Netzwerk-Selbsttest hängt" }
           if ($p.ExitCode -ne 0) { throw "Netzwerk-Selbsttest der EXE fehlgeschlagen (Exit $($p.ExitCode))" }
           Write-Host "Netzwerk-Selbsttest ok"
+          # Texterkennung aus der fertigen EXE (Windows.Media.Ocr muss mitgepackt sein)
+          $env:PDFREADER_SELFTEST_LOG = "$PWD\ocr.log"
+          $p = Start-Process $app -ArgumentList "--selftest-ocr" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "OCR-Selbsttest hängt" }
+          Remove-Item Env:PDFREADER_SELFTEST_LOG
+          if (Test-Path ocr.log) { Get-Content ocr.log }
+          if ($p.ExitCode -ne 0) { throw "OCR-Selbsttest der EXE fehlgeschlagen (Exit $($p.ExitCode))" }
+          Write-Host "OCR-Selbsttest ok"
           # Update wie aus der App: still über die vorhandene Installation, danach startet die App neu
           $p = Start-Process $setup.FullName -ArgumentList "/SILENT","/SUPPRESSMSGBOXES","/NORESTART","/CLOSEAPPLICATIONS","/CURRENTUSER","/STARTAPP" -PassThru
           if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "Update-Installation hängt" }

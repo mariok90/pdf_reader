@@ -10,6 +10,18 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
+## [1.11.0] - 2026-12-23
+
+### Neu
+- **Text erkennen (OCR)** für eingescannte PDFs: *Start → Text erkennen* (auch unter *Seiten*). Alle Seiten,
+  die aktuelle oder einen Bereich wählen; die App legt den erkannten Text unsichtbar über den Scan. Danach lässt
+  sich das Dokument **durchsuchen**, Text **markieren und kopieren**, und die Seiten sehen aus wie vorher.
+  Mit *Speichern* bleibt der Text in der PDF, auch für andere Programme.
+- Erkannt wird mit der eingebauten Texterkennung von Windows bzw. macOS (Deutsch und Englisch), ohne Internet
+  und ohne Zusatzprogramm. Seiten, die schon Text haben, werden übersprungen. Abbrechen jederzeit möglich,
+  Rückgängig mit Strg+Z.
+- Beim Öffnen eines Scans ohne Text weist die Statuszeile auf die Texterkennung hin.
+
 ## [1.8.0] - 2026-12-23
 
 ### Neu

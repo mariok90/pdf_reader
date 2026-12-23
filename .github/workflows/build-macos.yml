@@ -59,7 +59,7 @@ jobs:
         # nachdem alle Tests durch sind. Das zählt nicht als Fehler, echte Testfehler schon.
         run: |
           set +e
-          python -m pytest -q -p no:cacheprovider tests/test_core.py tests/test_gui.py 2>&1 | tee pytest.log
+          python -m pytest -q -rs -p no:cacheprovider tests/test_core.py tests/test_gui.py tests/test_ocr.py 2>&1 | tee pytest.log
           code=${PIPESTATUS[0]}
           if [ $code -eq 139 ] && grep -qE "^[0-9]+ passed" pytest.log && ! grep -qE "[0-9]+ (failed|error)" pytest.log; then
             echo "Alle Tests bestanden (Absturz erst beim Beenden ignoriert)"; exit 0
@@ -84,6 +84,8 @@ jobs:
           if ! kill -0 $pid 2>/dev/null; then wait $pid; echo "App ist beim Start abgestürzt (Code $?)"; exit 1; fi
           kill $pid
           echo "Start ok"
+          # Texterkennung (Vision) aus der fertigen App
+          QT_QPA_PLATFORM=offscreen dist/PDF-Reader.app/Contents/MacOS/PDFReader --selftest-ocr
 
       - name: DMG erstellen
         run: |
