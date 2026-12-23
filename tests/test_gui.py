@@ -582,10 +582,11 @@ def test_ribbon_and_theme(win, qapp):
     from pdfreader import theme
     # Reiter statt Werkzeugleiste; alle wichtigen Aktionen sind über die Reiter erreichbar
     tabs = [win.ribbon.tabs.tabText(i).replace("&&", "&") for i in range(win.ribbon.tabs.count())]
-    assert tabs == ["Datei", "Start", "Seiten", "Ausfüllen & Unterschreiben", "Ansicht"]
+    assert tabs == ["Datei", "Start", "Seiten", "Ausfüllen & Unterschreiben", "Kommentieren", "Ansicht"]
     on_ribbon = {b.defaultAction() for b in win.ribbon.all_buttons()}
     for a in (win.a_open, win.a_save, win.a_copy, win.a_select_all, win.a_merge, win.a_extract, win.a_split, win.a_sign,
-              win.a_fill_done, win.a_zoom_in, win.a_theme, *win.tool_actions.values()):
+              win.a_fill_done, win.a_zoom_in, win.a_theme, *win.tool_actions.values(),
+              *win.comment_actions.values(), win.a_comment_color, win.a_comment_list, win.a_comment_delete):
         assert a in on_ribbon and not a.icon().isNull()
     # Tastenkürzel funktionieren auch bei ausgeblendeter Menüleiste
     assert win.a_open in win.actions()
@@ -619,3 +620,144 @@ def test_print_commits_overlays_and_passes_pages(win, qapp, tmp_path, monkeypatc
     monkeypatch.setattr(appmod.printing.PreviewDialog, "exec", lambda self: shown.append(self.pages) or 0)
     win.a_print_preview.trigger()
     assert shown == [[0, 1, 2]]
+
+
+def _text_pdf(tmp_path, rotation=0):
+    doc = fitz.open()
+    p = doc.new_page()
+    p.insert_text((72, 100), "Erste Zeile mit Text", fontname="helv", fontsize=14)
+    p.insert_text((72, 130), "Zweite Zeile hier", fontname="helv", fontsize=14)
+    p.set_rotation(rotation)
+    path = tmp_path / "kommentar.pdf"
+    doc.save(path)
+    return path
+
+
+def test_highlight_underline_strikeout(win, qapp, tmp_path, monkeypatch):
+    from pdfreader import core
+    asked = []
+    monkeypatch.setattr(win, "_ask_note_text", lambda title, text="": asked.append(title))
+    assert win.open_path(str(_text_pdf(tmp_path)))
+    pump(qapp)
+    view = win.view
+    view.set_zoom(1.0)
+    view.go_to_page(0)
+    pump(qapp)
+
+    # Werkzeug an, Text überstreichen: beim Loslassen wird hervorgehoben, das Werkzeug bleibt an
+    win.comment_actions["highlight"].trigger()
+    assert view.tool == "highlight" and win.comment_actions["highlight"].isChecked()
+    assert not win.fill_bar.isVisible()
+    _drag(view, _vp(view, 0, 70, 95), _vp(view, 0, 400, 126))
+    pump(qapp)
+    cs = core.comments(win.doc)
+    assert [c.kind for c in cs] == ["highlight"]
+    assert cs[0].marked_text == "Erste Zeile mit Text Zweite Zeile hier" and len(cs[0].rects) == 2
+    assert cs[0].color == pytest.approx((1.0, 0xd4 / 255, 0.0), abs=0.01)
+    assert view.tool == "highlight" and win.dirty and not view.has_selection()
+
+    # erst markieren, dann Unterstreichen klicken: sofort angewendet, Werkzeug bleibt aus
+    QTest.keyClick(view, Qt.Key.Key_Escape)
+    assert view.tool is None
+    QTest.mouseDClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                      _vp(view, 0, 80, 126))
+    assert asked == ["Notiz hinzufügen"]  # Doppelklick auf die Hervorhebung öffnet ihre Notiz
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     _vp(view, 0, 300, 400))
+    view.select_word_at(view.mapToScene(_vp(view, 0, 80, 126)))
+    assert view.selected_text() == "Zweite"
+    win.comment_actions["underline"].trigger()
+    assert view.tool is None and not win.comment_actions["underline"].isChecked()
+    win.toggle_comment_tool("strikeout")
+    _drag(view, _vp(view, 0, 70, 95), _vp(view, 0, 110, 105))
+    kinds = [c.kind for c in core.comments(win.doc)]
+    assert kinds == ["highlight", "underline", "strikeout"]
+    assert core.comments(win.doc)[1].marked_text == "Zweite"
+
+    # Rückgängig nimmt einen Schritt zurück
+    win.undo()
+    assert [c.kind for c in core.comments(win.doc)] == ["highlight", "underline"]
+
+    # Speichern: Kommentare bleiben echte PDF-Anmerkungen
+    out = tmp_path / "gespeichert.pdf"
+    win.path = out
+    assert win.save()
+    assert [a.type[1] for a in fitz.open(out)[0].annots()] == ["Highlight", "Underline"]
+
+
+def test_note_edit_color_delete(win, qapp, tmp_path, monkeypatch):
+    from pdfreader import core
+    assert win.open_path(str(_text_pdf(tmp_path, rotation=90)))
+    pump(qapp)
+    view = win.view
+    view.set_zoom(1.0)
+    view.go_to_page(0)
+    pump(qapp)
+    answers = ["Bitte prüfen – äöü"]
+    monkeypatch.setattr(win, "_ask_note_text", lambda title, text="": answers.pop(0) if answers else None)
+
+    win.comment_actions["note"].trigger()
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     _vp(view, 0, 300, 300))
+    pump(qapp)
+    cs = core.comments(win.doc)
+    assert len(cs) == 1 and cs[0].kind == "note" and cs[0].content == "Bitte prüfen – äöü"
+    assert cs[0].rect.contains(fitz.Point(300, 300))  # sitzt da, wo geklickt wurde (gedrehte Seite)
+    assert view.tool is None and view.selected_comment.xref == cs[0].xref
+
+    # Abbrechen beim Bearbeiten ändert nichts
+    QTest.mouseDClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                      _vp(view, 0, 300, 300))
+    assert core.comments(win.doc)[0].content == "Bitte prüfen – äöü"
+    answers.append("Neu")
+    view.commentAction.emit("edit", view.selected_comment, None)
+    assert core.comments(win.doc)[0].content == "Neu"
+
+    # Farbe über das Farbmenü (gilt für den ausgewählten Kommentar)
+    win._fill_comment_color_menu()
+    win._set_comment_color("#1a73e8")
+    assert core.comments(win.doc)[0].color == pytest.approx((0x1a / 255, 0x73 / 255, 0xe8 / 255), abs=0.01)
+
+    # Rechtsklick-Menü bietet Bearbeiten, Farbe, Löschen
+    menu = view.comment_menu(view.selected_comment)
+    assert [a.text() for a in menu.actions() if a.text()] == ["Notiz bearbeiten …", "Farbe", "Kommentar löschen"]
+
+    # Kommentarliste
+    win.a_comment_list.trigger()
+    assert win.comment_panel.isVisible() and win.comment_list.count() == 1
+    assert "Seite 1 · Notiz" in win.comment_list.item(0).text() and "Neu" in win.comment_list.item(0).text()
+
+    # Anklicken + Entf löscht nur den Kommentar, nicht die Seite
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     _vp(view, 0, 300, 300))
+    assert view.selected_comment is not None and win.a_comment_delete.isEnabled()
+    win.a_delete.trigger()
+    assert core.comments(win.doc) == [] and win.doc.page_count == 1
+    assert view.selected_comment is None and win.comment_list.count() == 0
+    win.undo()
+    assert len(core.comments(win.doc)) == 1 and win.comment_list.count() == 1
+
+
+def test_freehand_ink(win, qapp, tmp_path):
+    from pdfreader import core
+    assert win.open_path(str(make_pdf(tmp_path / "a.pdf", 2)))
+    pump(qapp)
+    view = win.view
+    view.set_zoom(1.0)
+    view.go_to_page(1)
+    pump(qapp)
+    win._set_ink_width(4.0)
+    assert view.tool == "ink"
+    win._color_tool = "ink"
+    win._set_comment_color("#e02424")
+    _drag(view, _vp(view, 1, 100, 300), _vp(view, 1, 250, 380))
+    _drag(view, _vp(view, 1, 100, 400), _vp(view, 1, 250, 480))
+    pump(qapp)
+    cs = core.comments(win.doc)
+    assert [c.kind for c in cs] == ["ink", "ink"] and all(c.page == 1 for c in cs)
+    assert cs[0].rect.contains(fitz.Point(175, 340)) and cs[0].color == pytest.approx((0xe0 / 255, 0x24 / 255, 0x24 / 255), abs=0.01)
+    page = win.doc[1]
+    assert next(page.annots()).border["width"] == pytest.approx(4.0)
+    assert view.tool == "ink" and view._ink is None
+    QTest.keyClick(view, Qt.Key.Key_Escape)
+    assert view.tool is None and win.statusBar().currentMessage() == ""

@@ -698,6 +698,223 @@ def search_text(doc: fitz.Document, query: str, cache: dict[int, PageText] | Non
     return hits
 
 
+# ---------------------------------------------------------------------------- Kommentare
+# Kommentare sind echte PDF-Anmerkungen: Acrobat, Vorschau & Co. zeigen sie ebenfalls an, und sie
+# bleiben nach dem Speichern bearbeit- und löschbar. Alle Koordinaten hier sind Anzeige-Koordinaten
+# (nach Seitendrehung), wie bei stamp_image.
+COMMENT_KINDS = {  # Werkzeug -> Anzeigename
+    "highlight": "Hervorhebung",
+    "underline": "Unterstreichung",
+    "strikeout": "Durchstreichung",
+    "note": "Notiz",
+    "ink": "Freihand",
+}
+_ANNOT_KIND = {
+    fitz.PDF_ANNOT_HIGHLIGHT: "highlight",
+    fitz.PDF_ANNOT_UNDERLINE: "underline",
+    fitz.PDF_ANNOT_STRIKE_OUT: "strikeout",
+    fitz.PDF_ANNOT_SQUIGGLY: "underline",
+    fitz.PDF_ANNOT_TEXT: "note",
+    fitz.PDF_ANNOT_INK: "ink",
+    fitz.PDF_ANNOT_FREE_TEXT: "text",
+    fitz.PDF_ANNOT_SQUARE: "shape",
+    fitz.PDF_ANNOT_CIRCLE: "shape",
+    fitz.PDF_ANNOT_LINE: "shape",
+    fitz.PDF_ANNOT_POLYGON: "shape",
+    fitz.PDF_ANNOT_POLY_LINE: "shape",
+    fitz.PDF_ANNOT_STAMP: "shape",
+}
+_MARKUP = ("highlight", "underline", "strikeout")
+COMMENT_COLORS = [("Gelb", "#ffd400"), ("Grün", "#2fb344"), ("Blau", "#1a73e8"), ("Rosa", "#ff5fa2"),
+                  ("Orange", "#ff8c1a"), ("Rot", "#e02424"), ("Schwarz", "#000000")]
+COMMENT_DEFAULT_COLORS = {"highlight": "#ffd400", "underline": "#2fb344", "strikeout": "#e02424",
+                          "note": "#ffd400", "ink": "#1a73e8"}
+NOTE_SIZE = 16.0  # Kantenlänge des Notiz-Symbols in Punkten
+
+
+def comment_author() -> str:
+    try:
+        import getpass
+        return getpass.getuser()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+@dataclass
+class Comment:
+    page: int
+    xref: int
+    kind: str  # Schlüssel aus COMMENT_KINDS, "text" (Textfeld) oder "shape" (Form, Stempel)
+    rects: list[fitz.Rect]  # Anzeige-Koordinaten; Markierungen: ein Rechteck je Zeile
+    content: str = ""
+    color: tuple[float, float, float] | None = None
+    author: str = ""
+    marked_text: str = ""  # bei Markierungen: der markierte Text
+
+    @property
+    def rect(self) -> fitz.Rect:
+        r = fitz.Rect(self.rects[0])
+        for x in self.rects[1:]:
+            r |= x
+        return r
+
+    @property
+    def label(self) -> str:
+        return COMMENT_KINDS.get(self.kind, {"text": "Textfeld", "shape": "Zeichnung"}.get(self.kind, "Kommentar"))
+
+
+def _to_page(page: fitz.Page, r: fitz.Rect) -> fitz.Rect:
+    q = fitz.Rect(r) * page.derotation_matrix
+    q.normalize()
+    return q
+
+
+def _finish_annot(annot: fitz.Annot, color: Sequence[float], content: str = "",
+                  opacity: float | None = None) -> int:
+    annot.set_colors(stroke=tuple(color))
+    annot.set_info(title=comment_author(), content=content)
+    if opacity is not None:
+        annot.set_opacity(opacity)
+    annot.update()
+    return annot.xref
+
+
+def add_markup(doc: fitz.Document, page_index: int, kind: str, rects: Sequence[fitz.Rect],
+               color: Sequence[float]) -> int | None:
+    """Text hervorheben, unterstreichen oder durchstreichen. `rects`: ein Rechteck je Zeile."""
+    if kind not in _MARKUP:
+        raise ValueError(kind)
+    page = doc[page_index]
+    quads = [_to_page(page, r).quad for r in rects if not fitz.Rect(r).is_empty]
+    if not quads:
+        return None
+    add = {"highlight": page.add_highlight_annot, "underline": page.add_underline_annot,
+           "strikeout": page.add_strikeout_annot}[kind]
+    return _finish_annot(add(quads=quads), color)
+
+
+def add_note(doc: fitz.Document, page_index: int, point: fitz.Point | Sequence[float], text: str,
+             color: Sequence[float] = (1, 0.85, 0.2)) -> int:
+    """Notiz (Haftnotiz-Symbol) mit dem Mittelpunkt an `point`."""
+    page = doc[page_index]
+    x, y = float(point[0]), float(point[1])
+    r = _to_page(page, fitz.Rect(x - NOTE_SIZE / 2, y - NOTE_SIZE / 2, x + NOTE_SIZE / 2, y + NOTE_SIZE / 2))
+    # nicht über den Seitenrand hinaus
+    pr = page.rect * page.derotation_matrix
+    pr.normalize()
+    dx = max(pr.x0 - r.x0, 0) - max(r.x1 - pr.x1, 0)
+    dy = max(pr.y0 - r.y0, 0) - max(r.y1 - pr.y1, 0)
+    pos = fitz.Point(r.x0 + dx, r.y0 + dy)
+    annot = page.add_text_annot(pos, text, icon="Comment")
+    # Wo das Symbol auf gedrehten Seiten landet, hängt von der PyMuPDF-Version ab: nachmessen und
+    # notfalls an die gewünschte Stelle versetzen.
+    want = (r + (dx, dy, dx, dy)) * page.rotation_matrix
+    got = fitz.Rect(annot.rect) * page.rotation_matrix
+    want.normalize()
+    got.normalize()
+    shift = fitz.Point((want.x0 + want.x1 - got.x0 - got.x1) / 2, (want.y0 + want.y1 - got.y0 - got.y1) / 2)
+    if abs(shift.x) + abs(shift.y) > 0.5:
+        m = page.derotation_matrix
+        v = (got.tl + shift) * m - got.tl * m
+        page.delete_annot(annot)
+        annot = page.add_text_annot(pos + v, text, icon="Comment")
+    return _finish_annot(annot, color, text)
+
+
+def add_ink(doc: fitz.Document, page_index: int, strokes: Sequence[Sequence[Sequence[float]]],
+            color: Sequence[float] = (0.1, 0.3, 0.9), width: float = 2.0) -> int | None:
+    """Freihand-Linie(n). `strokes`: Liste von Punktlisten."""
+    page = doc[page_index]
+    m = page.derotation_matrix
+    lines = [[tuple(fitz.Point(p) * m) for p in s] for s in strokes if len(s) >= 2]
+    if not lines:
+        return None
+    annot = page.add_ink_annot(lines)
+    annot.set_border(width=width)
+    return _finish_annot(annot, color)
+
+
+def _annot_rects(page: fitz.Page, annot: fitz.Annot, kind: str) -> list[fitz.Rect]:
+    mat = page.rotation_matrix
+    if kind in _MARKUP:
+        v = annot.vertices or []
+        rects = []
+        for i in range(0, len(v) - 3, 4):
+            r = fitz.Quad(v[i:i + 4]).rect * mat
+            r.normalize()
+            rects.append(r)
+        if rects:
+            return rects
+    r = fitz.Rect(annot.rect) * mat
+    r.normalize()
+    return [r]
+
+
+def page_comments(page: fitz.Page) -> list[Comment]:
+    out = []
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # "Highlight annotations have no Rect property"
+        for a in page.annots():
+            kind = _ANNOT_KIND.get(a.type[0])
+            if kind is None:
+                continue
+            info = a.info
+            col = a.colors.get("stroke") or a.colors.get("fill")
+            rects = _annot_rects(page, a, kind)
+            marked = ""
+            if kind in _MARKUP:
+                parts = [page.get_textbox(_to_page(page, r)).strip() for r in rects]
+                marked = " ".join(" ".join(p.split()) for p in parts if p)
+            out.append(Comment(page.number, a.xref, kind, rects, info.get("content", "") or "",
+                               tuple(col) if col else None, info.get("title", "") or "", marked))
+    return out
+
+
+def comments(doc: fitz.Document) -> list[Comment]:
+    out: list[Comment] = []
+    for page in doc:
+        out.extend(page_comments(page))
+    return out
+
+
+def comment_at(items: Sequence[Comment], point: fitz.Point | Sequence[float],
+               tolerance: float = 2.0) -> Comment | None:
+    """Oberster Kommentar an `point` (die zuletzt gezeichneten liegen oben)."""
+    x, y = float(point[0]), float(point[1])
+    for c in reversed(items):
+        tol = max(tolerance, 4.0) if c.kind == "ink" else tolerance
+        for r in c.rects:
+            if r.x0 - tol <= x <= r.x1 + tol and r.y0 - tol <= y <= r.y1 + tol:
+                return c
+    return None
+
+
+def _annot(doc: fitz.Document, page_index: int, xref: int) -> tuple[fitz.Page, fitz.Annot]:
+    page = doc[page_index]  # die Seite muss leben, solange die Anmerkung benutzt wird
+    a = page.load_annot(xref)
+    if a is None:
+        raise KeyError(xref)
+    return page, a
+
+
+def delete_comment(doc: fitz.Document, page_index: int, xref: int) -> None:
+    page, a = _annot(doc, page_index, xref)
+    page.delete_annot(a)
+
+
+def set_comment_text(doc: fitz.Document, page_index: int, xref: int, text: str) -> None:
+    _page, a = _annot(doc, page_index, xref)
+    a.set_info(content=text)
+    a.update()
+
+
+def set_comment_color(doc: fitz.Document, page_index: int, xref: int, color: Sequence[float]) -> None:
+    _page, a = _annot(doc, page_index, xref)
+    a.set_colors(stroke=tuple(color))
+    a.update()
+
+
 def save_pdf(doc: fitz.Document, path: str | os.PathLike) -> None:
     """Speichert sicher: erst in eine temporäre Datei, dann ersetzen."""
     path = Path(path)

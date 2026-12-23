@@ -7,7 +7,18 @@ from pathlib import Path
 
 import pymupdf as fitz
 from PySide6.QtCore import QEvent, QSettings, QSize, QStandardPaths, Qt, QTimer
-from PySide6.QtGui import QAction, QActionGroup, QColor, QGuiApplication, QIcon, QKeySequence, QPixmap
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QColor,
+    QCursor,
+    QGuiApplication,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -53,6 +64,9 @@ APP_NAME = "PDF-Reader"
 THUMB_WIDTH = 110
 UNDO_LIMIT = 25
 FILL_COLORS = [("Schwarz", "#000000"), ("Blau", "#0b3d91"), ("Rot", "#c5221f")]
+COMMENT_LABELS = {"highlight": "Hervorheben", "underline": "Unterstreichen", "strikeout": "Durchstreichen",
+                  "note": "Notiz", "ink": "Freihand"}
+INK_WIDTHS = [("Fein", 1.0), ("Mittel", 2.0), ("Dick", 4.0)]
 TOOL_LABELS = {"text": "Text", "check": "Haken", "cross": "Kreuz", "dot": "Punkt",
                "circle": "Kreis", "signature": "Unterschrift"}
 
@@ -118,6 +132,11 @@ class MainWindow(QMainWindow):
         self.view.toolChanged.connect(self._on_tool_changed)
         self.view.overlaysChanged.connect(self._on_overlays_changed)
         self.view.finishRequested.connect(self.finish_fill)
+        self.view.markupRequested.connect(self._on_markup)
+        self.view.noteRequested.connect(self._on_note)
+        self.view.inkDrawn.connect(self._on_ink)
+        self.view.commentAction.connect(self._on_comment_action)
+        self.view.commentSelected.connect(self._on_comment_selected)
 
         self.thumbs = ThumbList(self)
         self.thumbs.setObjectName("thumbs")
@@ -133,6 +152,7 @@ class MainWindow(QMainWindow):
         self._build_actions()
         self.fill_bar = self._build_fill_bar()
         self.search_bar = self._build_search_bar()
+        self.comment_panel = self._build_comment_panel()
         self._refresh_signatures()
 
         right = QWidget()
@@ -146,8 +166,9 @@ class MainWindow(QMainWindow):
         splitter = QSplitter(self)
         splitter.addWidget(self.thumbs)
         splitter.addWidget(right)
+        splitter.addWidget(self.comment_panel)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([THUMB_WIDTH + 70, 900])
+        splitter.setSizes([THUMB_WIDTH + 70, 900, 260])
         central = QWidget()
         cl = QVBoxLayout(central)
         cl.setContentsMargins(0, 0, 0, 0)
@@ -256,6 +277,42 @@ class MainWindow(QMainWindow):
         self.a_next_field = A("Nächstes Formularfeld", lambda: self._jump_field(1), None,
                               "Zum nächsten ausfüllbaren Feld springen")
 
+        # Kommentieren: echte PDF-Anmerkungen
+        self.comment_actions: dict[str, QAction] = {}
+        ctips = {"highlight": "Text farbig hervorheben: Text markieren (oder erst markieren, dann klicken)",
+                 "underline": "Text unterstreichen: Text mit der Maus markieren",
+                 "strikeout": "Text durchstreichen: Text mit der Maus markieren",
+                 "note": "Notiz an eine Stelle heften (auf die Seite klicken)",
+                 "ink": "Freihand auf der Seite zeichnen"}
+        ckeys = {"highlight": "Ctrl+H", "note": "Ctrl+Shift+N", "ink": "Ctrl+Shift+P"}
+        for tool in self.view.COMMENT_TOOLS:
+            a = A(COMMENT_LABELS[tool], lambda checked=False, t=tool: self.toggle_comment_tool(t),
+                  ckeys.get(tool), ctips[tool])
+            a.setCheckable(True)
+            self.comment_actions[tool] = a
+        for tool in self.view.COMMENT_TOOLS:
+            col = self.settings.value(f"comment_color_{tool}", "")
+            if col and QColor.isValidColorName(col):
+                self.view.comment_colors[tool] = QColor(col)
+        self.view.ink_width = float(self.settings.value("ink_width", 2.0))
+        self._color_tool = "highlight"  # für dieses Werkzeug gilt die Farbwahl
+        self.comment_color_menu = QMenu("Farbe", self)
+        self.comment_color_menu.aboutToShow.connect(self._fill_comment_color_menu)
+        self.a_comment_color = A("Farbe", lambda: self.comment_color_menu.exec(QCursor.pos()))
+        self.ink_width_menu = QMenu("Stiftstärke", self)
+        group = QActionGroup(self)
+        for label, w in INK_WIDTHS:
+            a = QAction(label, self, checkable=True)
+            a.setChecked(abs(w - self.view.ink_width) < 0.01)
+            a.triggered.connect(lambda checked=False, w=w: self._set_ink_width(w))
+            group.addAction(a)
+            self.ink_width_menu.addAction(a)
+        self.a_comment_delete = A("Kommentar löschen", self.delete_comment, None,
+                                  "Den ausgewählten Kommentar löschen (anklicken, dann Entf)")
+        self.a_comment_list = A("Kommentarliste", self.toggle_comment_panel, None,
+                                "Alle Kommentare des Dokuments rechts auflisten")
+        self.a_comment_list.setCheckable(True)
+
         self.a_zoom_in = A("Vergrößern", self.view.zoom_in, QKeySequence.StandardKey.ZoomIn)
         self.a_zoom_out = A("Verkleinern", self.view.zoom_out, QKeySequence.StandardKey.ZoomOut)
         self.a_fit_w = A("Seitenbreite", self.view.fit_width, "Ctrl+2")
@@ -304,6 +361,14 @@ class MainWindow(QMainWindow):
         m.addAction(self.a_fill_done)
         m.addSeparator()
         m.addActions([self.a_next_field, self.a_highlight])
+
+        m = mb.addMenu("&Kommentieren")
+        m.addActions(list(self.comment_actions.values()))
+        m.addSeparator()
+        m.addMenu(self.comment_color_menu)
+        m.addMenu(self.ink_width_menu)
+        m.addSeparator()
+        m.addActions([self.a_comment_delete, self.a_comment_list])
 
         self.sig_menu = mb.addMenu("&Unterschrift")
         self.sig_menu.aboutToShow.connect(self._fill_sig_menu)
@@ -359,7 +424,8 @@ class MainWindow(QMainWindow):
                               self.a_fit_p, self.a_100, self.a_prev, self.a_next, self.a_first,
                               self.a_last, self.a_next_field, *self.tool_actions.values(), self.a_fill_done,
                               self.a_find, self.a_find_next, self.a_find_prev, self.a_select_all,
-                              self.a_print, self.a_print_preview]
+                              self.a_print, self.a_print_preview,
+                              *self.comment_actions.values(), self.a_comment_color, self.a_comment_list]
 
     # Symbol je Aktion (Name aus icons.PATHS)
     def _icon_map(self) -> dict[QAction, str]:
@@ -380,7 +446,12 @@ class MainWindow(QMainWindow):
                 self.a_find: "search", self.a_find_next: "chevron-down", self.a_find_prev: "chevron-up",
                 self.a_update_check: "refresh-cw", self.a_update_auto: "search-check",
                 self.a_copy: "copy", self.a_select_all: "text-select", self.a_print: "printer",
-                self.a_print_preview: "file-search"}
+                self.a_print_preview: "file-search",
+                self.comment_actions["highlight"]: "highlighter",
+                self.comment_actions["underline"]: "underline",
+                self.comment_actions["strikeout"]: "strikethrough",
+                self.comment_actions["note"]: "sticky-note", self.comment_actions["ink"]: "pen-line",
+                self.a_comment_delete: "message-square-x", self.a_comment_list: "message-square-text"}
 
     def _build_ribbon(self):
         r = self.ribbon = Ribbon(self)
@@ -486,6 +557,23 @@ class MainWindow(QMainWindow):
         g = r.add_group(tab, "Abschließen")
         g.big(self.a_fill_done)
 
+        tab = r.add_tab("Kommentieren")
+        c = self.comment_actions
+        g = r.add_group(tab, "Text")
+        g.big(c["highlight"])
+        g.big(c["underline"])
+        g.big(c["strikeout"])
+        g = r.add_group(tab, "Notizen & Zeichnen")
+        g.big(c["note"])
+        g.big(c["ink"], self.ink_width_menu)
+        g = r.add_group(tab, "Farbe")
+        g.big(self.a_comment_color, self.comment_color_menu, split=False)
+        g = r.add_group(tab, "Kommentare")
+        g.small(self.a_comment_list)
+        g.small(self.a_comment_delete)
+        g.small(self.a_undo)
+        g.finish()
+
         tab = r.add_tab("Ansicht")
         g = r.add_group(tab, "Zoom")
         g.big(self.a_zoom_out)
@@ -531,6 +619,7 @@ class MainWindow(QMainWindow):
             a.setIcon(icons.icon(name, t.accent if a in accent else t.icon, t.disabled))
         self.ribbon.logo.setPixmap(icons.icon("file-text", t.accent).pixmap(QSize(22, 22)))
         self.view.set_colors(QColor(t.canvas), QColor(t.page_border))
+        self._update_comment_color_icon()
 
     def _build_status(self):
         sb = self.statusBar()
@@ -638,6 +727,7 @@ class MainWindow(QMainWindow):
         for a in self._edit_actions:
             a.setEnabled(has)
         self.a_undo.setEnabled(bool(self._undo))
+        self.a_comment_delete.setEnabled(has and self.view.selected_comment is not None)
         name = self.path.name if self.path else ("Unbenannt" if has else "")
         star = " *" if self.dirty else ""
         self.setWindowTitle(f"{name}{star} – {APP_NAME}" if has else APP_NAME)
@@ -674,6 +764,7 @@ class MainWindow(QMainWindow):
         self.view.clear_search()
         self.view.set_document(doc)
         self._rebuild_thumbs()
+        self._refresh_comment_list()
         if doc is not None:
             QTimer.singleShot(0, self.view.fit_width)
         self._update_ui()
@@ -695,6 +786,7 @@ class MainWindow(QMainWindow):
         else:
             for p in pages:
                 self._render_thumb(p)
+        self._refresh_comment_list()
         self._update_ui()
 
     def _push_undo(self):
@@ -721,6 +813,7 @@ class MainWindow(QMainWindow):
         self.dirty = True
         self._text_changed(None)
         self._rebuild_thumbs()
+        self._refresh_comment_list()
         self._update_ui()
 
     # ================================================================== Suchen
@@ -1079,6 +1172,9 @@ class MainWindow(QMainWindow):
             return  # Entf gehört dann zum Eingabefeld
         if self.view.remove_selected_overlays():
             return
+        if self.view.selected_comment is not None:  # Entf auf einen angeklickten Kommentar
+            self.delete_comment()
+            return
         pages = self._target_pages()
         self._delete(pages)
 
@@ -1335,6 +1431,13 @@ class MainWindow(QMainWindow):
     def _on_tool_changed(self, tool):
         for t, a in self.tool_actions.items():
             a.setChecked(t == tool)
+        for t, a in self.comment_actions.items():
+            a.setChecked(t == tool)
+        if tool in self.view.COMMENT_TOOLS or (tool is None and self._comment_hint):
+            self._comment_tool_changed(tool)
+            if tool is not None:
+                self._update_fill_bar()
+                return
         is_sig = tool == "signature"
         for w in self._sig_widgets:
             w.setVisible(is_sig or self._has_pending_signature())
@@ -1375,7 +1478,7 @@ class MainWindow(QMainWindow):
         self._update_ui()
 
     def _update_fill_bar(self):
-        self.fill_bar.setVisible(self.view.tool is not None or bool(self.view.overlays))
+        self.fill_bar.setVisible(self.view.tool in self.view.TOOLS or bool(self.view.overlays))
 
     def _fill_size_changed(self, value: float):
         """Größe gilt für neue Elemente des Werkzeugs und für markierte Elemente."""
@@ -1449,6 +1552,271 @@ class MainWindow(QMainWindow):
         self.view.clear_overlays()
         self.view.set_tool(None)
         self._update_fill_bar()
+
+    # ================================================================== Kommentieren
+    _comment_hint = False
+
+    def toggle_comment_tool(self, tool: str):
+        if self.doc is None:
+            self.comment_actions[tool].setChecked(False)
+            return
+        self._color_tool = tool
+        if tool in self.view.MARKUP_TOOLS and self.view.tool != tool and self.view.has_selection():
+            # Text ist schon markiert: gleich anwenden, ohne das Werkzeug einzuschalten
+            self.comment_actions[tool].setChecked(self.view.tool == tool)
+            self._on_markup(tool)
+            self._update_comment_color_icon()
+            return
+        if self.view.tool in self.view.TOOLS and self.view.overlays:
+            self.commit_overlays()
+        self.view.set_tool(None if self.view.tool == tool else tool)
+
+    _COMMENT_HINTS = {
+        "highlight": "Hervorheben: Text mit der Maus markieren – loslassen färbt ihn ein. Esc beendet.",
+        "underline": "Unterstreichen: Text mit der Maus markieren. Esc beendet.",
+        "strikeout": "Durchstreichen: Text mit der Maus markieren. Esc beendet.",
+        "note": "Notiz: auf die Stelle klicken, an die die Notiz soll. Esc beendet.",
+        "ink": "Freihand: mit gedrückter Maustaste zeichnen, beliebig oft. Esc beendet.",
+    }
+
+    def _comment_tool_changed(self, tool):
+        if tool is None:
+            self.statusBar().clearMessage()
+            self._comment_hint = False
+            return
+        self._color_tool = tool
+        self._update_comment_color_icon()
+        self.statusBar().showMessage(self._COMMENT_HINTS[tool])
+        self._comment_hint = True
+        self.view.setFocus()
+
+    def _ask_note_text(self, title: str, text: str = "") -> str | None:
+        """Notiztext abfragen (None = abgebrochen)."""
+        value, ok = QInputDialog.getMultiLineText(self, title, "Text der Notiz:", text)
+        return value if ok else None
+
+    @staticmethod
+    def _rgb(col: QColor) -> tuple[float, float, float]:
+        return (col.redF(), col.greenF(), col.blueF())
+
+    def _on_markup(self, tool: str):
+        ranges = self.view.selection_ranges()
+        if self.doc is None or not ranges:
+            return
+        self._push_undo()
+        pages = []
+        col = self._rgb(self.view.comment_colors[tool])
+        try:
+            for page, start, end in ranges:
+                rects = core.line_rects(self.view.page_text(page), start, end)
+                if core.add_markup(self.doc, page, tool, rects, col) is not None:
+                    pages.append(page)
+        except Exception as e:  # noqa: BLE001
+            self._error("Der Text konnte nicht markiert werden.", e)
+        self._changed(pages)
+        self.statusBar().showMessage(f"{COMMENT_LABELS[tool]}: erledigt. Rechtsklick darauf ändert Farbe, "
+                                     "Notiz oder löscht.", 5000)
+
+    def _on_note(self, page: int, point):
+        if self.doc is None:
+            return
+        text = self._ask_note_text("Neue Notiz")
+        self.view.set_tool(None)
+        if text is None:
+            return
+        self._push_undo()
+        try:
+            xref = core.add_note(self.doc, page, point, text, self._rgb(self.view.comment_colors["note"]))
+        except Exception as e:  # noqa: BLE001
+            self._error("Die Notiz konnte nicht eingefügt werden.", e)
+            return
+        self._changed([page])
+        self.view.select_comment(page, xref)
+
+    def _on_ink(self, page: int, points: list):
+        if self.doc is None:
+            return
+        self._push_undo()
+        try:
+            core.add_ink(self.doc, page, [points], self._rgb(self.view.comment_colors["ink"]),
+                         self.view.ink_width)
+        except Exception as e:  # noqa: BLE001
+            self._error("Die Zeichnung konnte nicht eingefügt werden.", e)
+        self._changed([page])
+
+    def _on_comment_action(self, action: str, c: core.Comment, arg):
+        if self.doc is None:
+            return
+        try:
+            if action == "delete":
+                self._push_undo()
+                core.delete_comment(self.doc, c.page, c.xref)
+                self.view._set_comment_selection(None)
+            elif action == "edit":
+                title = "Notiz bearbeiten" if c.kind == "note" or c.content else "Notiz hinzufügen"
+                text = self._ask_note_text(title, c.content)
+                if text is None or text == c.content:
+                    return
+                self._push_undo()
+                core.set_comment_text(self.doc, c.page, c.xref, text)
+            elif action == "color":
+                self._push_undo()
+                core.set_comment_color(self.doc, c.page, c.xref, self._rgb(QColor(arg)))
+            else:
+                return
+        except Exception as e:  # noqa: BLE001
+            self._error("Der Kommentar konnte nicht geändert werden.", e)
+            return
+        self._changed([c.page])
+
+    def delete_comment(self):
+        c = self.view.selected_comment
+        if c is not None:
+            self._on_comment_action("delete", c, None)
+
+    def _fill_comment_color_menu(self):
+        m = self.comment_color_menu
+        m.clear()
+        sel = self.view.selected_comment
+        current = self.view.comment_colors[self._color_tool].name()
+        if sel is not None:
+            m.addSection(f"Ausgewählter Kommentar ({sel.label})")
+        else:
+            m.addSection(f"Für {COMMENT_LABELS[self._color_tool]}")
+        for name, hexcol in core.COMMENT_COLORS:
+            a = m.addAction(self._swatch(QColor(hexcol)), name)
+            a.setCheckable(True)
+            a.setChecked(sel is None and hexcol == current)
+            a.triggered.connect(lambda checked=False, h=hexcol: self._set_comment_color(h))
+
+    def _set_comment_color(self, hexcol: str):
+        sel = self.view.selected_comment
+        if sel is not None:
+            self._on_comment_action("color", sel, hexcol)
+            return
+        tool = self._color_tool
+        self.view.comment_colors[tool] = QColor(hexcol)
+        self.settings.setValue(f"comment_color_{tool}", hexcol)
+        self._update_comment_color_icon()
+
+    def _set_ink_width(self, w: float):
+        self.view.ink_width = w
+        self.settings.setValue("ink_width", w)
+        if self.view.tool != "ink" and self.doc is not None:
+            self.view.set_tool("ink")
+
+    @staticmethod
+    def _swatch(col: QColor, size: int = 32) -> QIcon:
+        pm = QPixmap(size, size)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(0, 0, 0, 90), max(1, size // 16)))
+        p.setBrush(col)
+        m = size // 6
+        p.drawRoundedRect(m, m, size - 2 * m, size - 2 * m, size / 6, size / 6)
+        p.end()
+        return QIcon(pm)
+
+    def _update_comment_color_icon(self):
+        if not hasattr(self, "a_comment_color"):
+            return
+        self.a_comment_color.setIcon(self._swatch(self.view.comment_colors[self._color_tool]))
+        self.a_comment_color.setToolTip(f"Farbe für {COMMENT_LABELS[self._color_tool]} "
+                                        "(oder für den ausgewählten Kommentar)")
+
+    # Kommentarliste rechts
+    def _build_comment_panel(self) -> QWidget:
+        panel = QWidget(self)
+        panel.setObjectName("commentPanel")
+        v = QVBoxLayout(panel)
+        v.setContentsMargins(8, 8, 8, 8)
+        v.setSpacing(6)
+        head = QHBoxLayout()
+        self.comment_title = QLabel("<b>Kommentare</b>")
+        head.addWidget(self.comment_title, 1)
+        close = QToolButton(panel)
+        close.setText("✕")
+        close.setAutoRaise(True)
+        close.setToolTip("Kommentarliste schließen")
+        close.clicked.connect(lambda: self.toggle_comment_panel(False))
+        head.addWidget(close)
+        v.addLayout(head)
+        self.comment_list = QListWidget(panel)
+        self.comment_list.setObjectName("comments")
+        self.comment_list.setWordWrap(True)
+        self.comment_list.setIconSize(QSize(14, 14))
+        self.comment_list.itemClicked.connect(self._comment_item_clicked)
+        self.comment_list.itemDoubleClicked.connect(self._comment_item_double_clicked)
+        self.comment_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.comment_list.customContextMenuRequested.connect(self._comment_list_menu)
+        v.addWidget(self.comment_list, 1)
+        self.comment_empty = QLabel("Noch keine Kommentare. Im Reiter <i>Kommentieren</i> Text hervorheben, "
+                                    "Notizen anheften oder zeichnen.")
+        self.comment_empty.setWordWrap(True)
+        v.addWidget(self.comment_empty)
+        panel.setMinimumWidth(200)
+        panel.hide()
+        return panel
+
+    def toggle_comment_panel(self, on: bool | None = None):
+        if on is None:
+            on = not self.comment_panel.isVisible()
+        self.a_comment_list.setChecked(on)
+        self.comment_panel.setVisible(on)
+        self._refresh_comment_list()
+
+    def _refresh_comment_list(self):
+        if not hasattr(self, "comment_panel") or not self.comment_panel.isVisible():
+            return
+        lst = self.comment_list
+        lst.clear()
+        items = core.comments(self.doc) if self.doc is not None else []
+        for c in items:
+            text = c.content.strip() or (f"„{c.marked_text}“" if c.marked_text else "")
+            if len(text) > 160:
+                text = text[:157] + "…"
+            head = f"Seite {c.page + 1} · {c.label}" + (f" · {c.author}" if c.author else "")
+            it = QListWidgetItem(f"{head}\n{text}" if text else head)
+            it.setData(Qt.ItemDataRole.UserRole, (c.page, c.xref))
+            if c.color:
+                it.setIcon(self._swatch(QColor.fromRgbF(*c.color), 14))
+            it.setToolTip(c.content or c.marked_text)
+            lst.addItem(it)
+        self.comment_title.setText(f"<b>Kommentare</b> ({len(items)})" if items else "<b>Kommentare</b>")
+        self.comment_empty.setVisible(not items)
+
+    def _on_comment_selected(self, c):
+        self._update_ui()
+        if self.comment_panel.isVisible():
+            lst = self.comment_list
+            lst.blockSignals(True)
+            lst.clearSelection()
+            for i in range(lst.count()):
+                if c is not None and lst.item(i).data(Qt.ItemDataRole.UserRole) == (c.page, c.xref):
+                    lst.setCurrentRow(i)
+                    lst.scrollToItem(lst.item(i))
+                    break
+            lst.blockSignals(False)
+
+    def _comment_item_clicked(self, it: QListWidgetItem):
+        page, xref = it.data(Qt.ItemDataRole.UserRole)
+        self.view.select_comment(page, xref)
+
+    def _comment_item_double_clicked(self, it: QListWidgetItem):
+        page, xref = it.data(Qt.ItemDataRole.UserRole)
+        c = self.view.select_comment(page, xref)
+        if c is not None:
+            self._on_comment_action("edit", c, None)
+
+    def _comment_list_menu(self, pos):
+        it = self.comment_list.itemAt(pos)
+        if it is None:
+            return
+        page, xref = it.data(Qt.ItemDataRole.UserRole)
+        c = self.view.select_comment(page, xref)
+        if c is not None:
+            self.view.comment_menu(c).exec(self.comment_list.viewport().mapToGlobal(pos))
 
     # ================================================================== Sonstiges
     def _error(self, text: str, exc: Exception | None = None):

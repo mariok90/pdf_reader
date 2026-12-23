@@ -19,7 +19,7 @@ Schlanker PDF-Reader und -Editor für Windows und macOS – als Ersatz für Adob
 - **Dateien einfügen** (Strg+I): PDFs/Bilder hinter der aktuellen Seite in das offene Dokument einfügen.
 - **Seiten bearbeiten**: Seiten in der Seitenleiste markieren (Strg/Umschalt-Klick) und löschen (Entf), drehen,
   per Drag & Drop umsortieren. Alles mit **Rückgängig** (Strg+Z).
-- **Oberfläche mit Reitern** (Datei, Start, Seiten, Ausfüllen & Unterschreiben, Ansicht) und
+- **Oberfläche mit Reitern** (Datei, Start, Seiten, Ausfüllen & Unterschreiben, Kommentieren, Ansicht) und
   **hellem oder dunklem Design**; standardmäßig wie im System eingestellt, umschaltbar über das Symbol oben rechts
   oder *Ansicht → Design*.
 - **Aufteilen**: markierte Seiten oder einen Bereich wie `1-3, 5` als neue PDF speichern (Strg+E) oder das ganze
@@ -34,6 +34,12 @@ Schlanker PDF-Reader und -Editor für Windows und macOS – als Ersatz für Adob
   *Unterschrift*, die Auswahlliste in der Leiste oder *Ausfüllen & Unterschreiben → Verwalten …* wählen,
   umbenennen, sortieren und löschen. Die gewählte hängt als Vorschau am Mauszeiger, **jeder Klick setzt eine
   weitere** – auch verschiedene Unterschriften im selben Dokument. **Esc** beendet das Werkzeug.
+- **Kommentieren** (Reiter *Kommentieren*): Text **hervorheben** (Strg+H), **unterstreichen** oder
+  **durchstreichen** – Werkzeug wählen und Text mit der Maus überstreichen, oder erst markieren und dann klicken.
+  **Notizen** anheften (Strg+Umschalt+N) und **freihändig zeichnen** (Strg+Umschalt+P, drei Stiftstärken).
+  Farbe frei wählbar. Ein Kommentar lässt sich anklicken und mit **Entf** löschen, per Doppelklick mit einer Notiz
+  versehen, per Rechtsklick umfärben. Die **Kommentarliste** zeigt alle Kommentare, ein Klick springt hin.
+  Kommentare sind echte PDF-Kommentare: Acrobat, Vorschau am Mac usw. zeigen sie ebenfalls an.
 - Alles, was du setzt (Text, Symbole, Unterschrift), bleibt verschiebbar, über die blaue Ecke größenveränderbar
   und mit **Entf** löschbar, bis du **Fertig** klickst, **Enter** drückst oder speicherst. Danach mit Strg+S
   bzw. Strg+Umschalt+S speichern.

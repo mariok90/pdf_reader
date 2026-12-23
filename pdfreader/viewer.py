@@ -9,6 +9,7 @@ from PySide6.QtGui import (
     QColor,
     QCursor,
     QFont,
+    QIcon,
     QImage,
     QPainter,
     QPainterPath,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QGraphicsItem,
+    QGraphicsPathItem,
     QGraphicsPixmapItem,
     QGraphicsProxyWidget,
     QGraphicsRectItem,
@@ -28,6 +30,7 @@ from PySide6.QtWidgets import (
     QGraphicsView,
     QLineEdit,
     QPlainTextEdit,
+    QToolTip,
 )
 
 from . import core
@@ -459,8 +462,15 @@ class PdfView(QGraphicsView):
     overlaysChanged = Signal(int)  # Anzahl noch nicht fest eingefügter Elemente
     finishRequested = Signal()  # Enter: alles fest übernehmen
     selectionChanged = Signal(bool)  # Text markiert ja/nein
+    markupRequested = Signal(str)  # Markier-Werkzeug: markierten Text hervorheben/unter-/durchstreichen
+    noteRequested = Signal(int, object)  # Seite, fitz.Point: Notiz setzen
+    inkDrawn = Signal(int, list)  # Seite, Punkte (PDF-Punkte der angezeigten Seite)
+    commentAction = Signal(str, object, object)  # "edit"/"delete"/"color", core.Comment, Farbe (hex)
+    commentSelected = Signal(object)  # core.Comment oder None
 
-    TOOLS = ("text", *core.SYMBOLS, "signature")
+    TOOLS = ("text", *core.SYMBOLS, "signature")  # Ausfüllen (schwebende Elemente)
+    COMMENT_TOOLS = tuple(core.COMMENT_KINDS)  # Kommentieren (echte PDF-Anmerkungen)
+    MARKUP_TOOLS = ("highlight", "underline", "strikeout")
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -512,6 +522,16 @@ class PdfView(QGraphicsView):
         self._ibeam = False
         self.viewport().setMouseTracking(True)
 
+        # Kommentare (PDF-Anmerkungen)
+        self._comments: dict[int, list[core.Comment]] = {}
+        self.selected_comment: core.Comment | None = None
+        self._comment_sel_items: list[QGraphicsRectItem] = []
+        self.comment_colors: dict[str, QColor] = {k: QColor(v) for k, v in core.COMMENT_DEFAULT_COLORS.items()}
+        self.ink_width = 2.0
+        self._ink: tuple[int, list[fitz.Point]] | None = None
+        self._ink_item: QGraphicsPathItem | None = None
+        self._hover_comment: tuple[int, int] | None = None
+
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
         self._render_timer.setInterval(30)
@@ -525,6 +545,9 @@ class PdfView(QGraphicsView):
         self.close_editor(False)
         self.clear_overlays()
         self._set_selection(None, None, redraw=False)
+        self._cancel_ink()
+        self._comments.clear()
+        self._set_comment_selection(None, redraw=False)
         self.doc = doc
         self.fields = core.form_fields(doc) if doc is not None else []
         self._layout()
@@ -535,6 +558,12 @@ class PdfView(QGraphicsView):
         """Seiten neu zeichnen (nach Änderungen am Dokument)."""
         if self.doc is None:
             return
+        if pages is None:
+            self._comments.clear()
+        else:
+            for i in pages:
+                self._comments.pop(i, None)
+        self._check_comment_selection()
         if pages is None or len(self._pix_items) != self.doc.page_count:
             pos = self.verticalScrollBar().value()
             self._layout()
@@ -555,6 +584,9 @@ class PdfView(QGraphicsView):
         self._field_items = []
         self._search_items = []
         self._sel_items = []
+        self._comment_sel_items = []
+        self._ink_item = None
+        self._ink = None
         self._bg_items, self._pix_items, self._rendered = [], [], []
         scene.clear()
         if self.doc is None:
@@ -583,6 +615,7 @@ class PdfView(QGraphicsView):
         self._build_field_items()
         self._draw_search()
         self._draw_selection()
+        self._draw_comment_selection()
         self._render_timer.start()
 
     def set_colors(self, canvas: QColor, page_border: QColor) -> None:
@@ -879,15 +912,21 @@ class PdfView(QGraphicsView):
 
     # ------------------------------------------------------------------ Text & Symbole
     def set_tool(self, tool: str | None) -> None:
-        if tool is not None and tool not in self.TOOLS:
+        if tool is not None and tool not in self.TOOLS and tool not in self.COMMENT_TOOLS:
             raise ValueError(tool)
         if tool == self.tool:
             return
         self.tool = tool
         self._remove_ghost()
+        self._cancel_ink()
         self._ibeam = False
-        cursor = {None: Qt.CursorShape.ArrowCursor, "text": Qt.CursorShape.IBeamCursor}.get(
-            tool, Qt.CursorShape.CrossCursor)
+        if tool is not None:
+            self._set_comment_selection(None)
+        if tool in self.COMMENT_TOOLS:
+            self.close_editor(True)
+        cursor = {None: Qt.CursorShape.ArrowCursor, "text": Qt.CursorShape.IBeamCursor,
+                  **{t: Qt.CursorShape.IBeamCursor for t in self.MARKUP_TOOLS},
+                  "note": Qt.CursorShape.PointingHandCursor}.get(tool, Qt.CursorShape.CrossCursor)
         self.viewport().setCursor(cursor)
         self.toolChanged.emit(tool)
 
@@ -972,7 +1011,7 @@ class PdfView(QGraphicsView):
             self._ghost = None
 
     def _update_ghost(self, scene_pos: QPointF) -> None:
-        if not self.tool or self.tool == "text" or self.doc is None:
+        if not self.tool or self.tool == "text" or self.tool not in self.TOOLS or self.doc is None:
             self._remove_ghost()
             return
         page = self.page_at(scene_pos)
@@ -1000,7 +1039,11 @@ class PdfView(QGraphicsView):
         super().leaveEvent(event)
 
     def mouseMoveEvent(self, event):
-        if self.tool:
+        if self._ink is not None:
+            self._extend_ink(self.mapToScene(event.position().toPoint()))
+            event.accept()
+            return
+        if self.tool and not self._selecting:
             self._update_ghost(self.mapToScene(event.position().toPoint()))
         elif self._selecting:
             vp = event.position().toPoint()
@@ -1008,10 +1051,13 @@ class PdfView(QGraphicsView):
             pos = self._text_pos(self.mapToScene(vp))
             if pos is not None and pos != self._sel_end:
                 self._set_selection(self._sel_anchor, pos)
+                if self.has_selection() and self.selected_comment is not None:
+                    self._set_comment_selection(None)  # wer zieht, will Text markieren
             event.accept()
             return
         else:
             self._update_text_cursor(event.position().toPoint())
+            self._update_comment_hover(event.position().toPoint(), event.globalPosition().toPoint())
         super().mouseMoveEvent(event)
 
     def remove_overlay(self, item: QGraphicsItem) -> None:
@@ -1295,6 +1341,11 @@ class PdfView(QGraphicsView):
             sp = self.mapToScene(view_pos)
             page = self.page_at(sp)
             if page is not None:
+                c = self.comment_at(sp)
+                if c is not None and c.kind not in self.MARKUP_TOOLS:
+                    self._ibeam = None
+                    self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+                    return
                 over_text = core.char_at(self.page_text(page), self._page_point(sp, page), snap=False) is not None
         if over_text != self._ibeam:
             self._ibeam = over_text
@@ -1311,6 +1362,12 @@ class PdfView(QGraphicsView):
     def contextMenuEvent(self, event):
         if self.tool is None and self.doc is not None and not self._blocks_selection(self.itemAt(event.pos())):
             from PySide6.QtWidgets import QMenu
+            c = self.comment_at(self.mapToScene(event.pos()))
+            if c is not None:
+                self._set_comment_selection(c)
+                self.comment_menu(c).exec(event.globalPos())
+                event.accept()
+                return
             m = QMenu(self)
             a_copy = m.addAction("Kopieren")
             a_copy.setEnabled(self.has_selection())
@@ -1324,6 +1381,172 @@ class PdfView(QGraphicsView):
             return
         super().contextMenuEvent(event)
 
+    # ------------------------------------------------------------------ Kommentare
+    def page_comments(self, index: int) -> list[core.Comment]:
+        items = self._comments.get(index)
+        if items is None:
+            items = core.page_comments(self.doc[index])
+            self._comments[index] = items
+        return items
+
+    def comment_at(self, scene_pos: QPointF) -> core.Comment | None:
+        if self.doc is None:
+            return None
+        page = self.page_at(scene_pos)
+        if page is None:
+            return None
+        tol = max(2.0, 3.0 / self.zoom)  # ein paar Bildschirmpunkte Spielraum
+        return core.comment_at(self.page_comments(page), self._page_point(scene_pos, page), tol)
+
+    def comment_menu(self, c: core.Comment):
+        """Rechtsklick-Menü für einen Kommentar."""
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self)
+        edit = "Notiz bearbeiten …" if c.kind == "note" or c.content else "Notiz hinzufügen …"
+        m.addAction(edit, lambda: self.commentAction.emit("edit", c, None))
+        colors = m.addMenu("Farbe")
+        for name, hexcol in core.COMMENT_COLORS:
+            pm = QPixmap(14, 14)
+            pm.fill(QColor(hexcol))
+            colors.addAction(QIcon(pm), name, lambda h=hexcol: self.commentAction.emit("color", c, h))
+        if c.kind in self.MARKUP_TOOLS and c.marked_text:
+            m.addAction("Markierten Text kopieren",
+                        lambda: QApplication.clipboard().setText(c.marked_text))
+        m.addSeparator()
+        m.addAction("Kommentar löschen", lambda: self.commentAction.emit("delete", c, None))
+        return m
+
+    def _set_comment_selection(self, c: core.Comment | None, redraw: bool = True) -> None:
+        old = self.selected_comment
+        self.selected_comment = c
+        if redraw:
+            self._draw_comment_selection()
+        if (old is None) != (c is None) or (old and c and (old.page, old.xref) != (c.page, c.xref)):
+            self.commentSelected.emit(c)
+
+    def select_comment(self, page: int, xref: int) -> core.Comment | None:
+        """Kommentar auswählen (z. B. aus der Kommentarliste) und hinscrollen."""
+        if self.doc is None or not 0 <= page < self.doc.page_count:
+            return None
+        c = next((x for x in self.page_comments(page) if x.xref == xref), None)
+        self._set_comment_selection(c)
+        if c is not None and page < len(self._bg_items):
+            tl = self.page_scene_rect(page).topLeft()
+            r = c.rect
+            self.ensureVisible(QRectF(tl.x() + r.x0 * self.zoom, tl.y() + r.y0 * self.zoom,
+                                      r.width * self.zoom, r.height * self.zoom), 60, 80)
+            self._on_scroll()
+        return c
+
+    def _check_comment_selection(self) -> None:
+        """Nach Änderungen: ausgewählten Kommentar neu einlesen (oder abwählen, wenn er weg ist)."""
+        c = self.selected_comment
+        if c is None:
+            return
+        fresh = None
+        if self.doc is not None and c.page < self.doc.page_count:
+            fresh = next((x for x in self.page_comments(c.page) if x.xref == c.xref), None)
+        self._set_comment_selection(fresh)
+
+    def _draw_comment_selection(self) -> None:
+        scene = self.scene()
+        for it in self._comment_sel_items:
+            if it.scene() is not None:
+                scene.removeItem(it)
+        self._comment_sel_items = []
+        c = self.selected_comment
+        if c is None or c.page >= len(self._bg_items):
+            return
+        tl = self.page_scene_rect(c.page).topLeft()
+        z = self.zoom
+        pen = QPen(QColor(0, 120, 215), 1.5, Qt.PenStyle.DashLine)
+        pen.setCosmetic(True)
+        r = c.rect
+        it = QGraphicsRectItem(QRectF(tl.x() + r.x0 * z - 3, tl.y() + r.y0 * z - 3, r.width * z + 6, r.height * z + 6))
+        it.setPen(pen)
+        it.setZValue(45)
+        it.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        scene.addItem(it)
+        self._comment_sel_items.append(it)
+
+    def _update_comment_hover(self, view_pos, global_pos) -> None:
+        """Notiztext als Tooltip zeigen, wenn die Maus über einem Kommentar steht."""
+        c = None
+        if self.tool is None and self.doc is not None and not self._blocks_selection(self.itemAt(view_pos)):
+            c = self.comment_at(self.mapToScene(view_pos))
+        key = (c.page, c.xref) if c is not None else None
+        if key == self._hover_comment:
+            return
+        self._hover_comment = key
+        if c is None or not (c.content or c.kind == "note"):
+            QToolTip.hideText()
+            return
+        head = c.label + (f" – {c.author}" if c.author else "")
+        body = c.content or "(leer – Doppelklick zum Schreiben)"
+        QToolTip.showText(global_pos, f"{head}\n{body}", self.viewport())
+
+    def _comment_press(self, sp: QPointF, event) -> bool:
+        page = self.page_at(sp)
+        if page is None:
+            return False
+        self.close_editor(True)
+        self.setFocus()
+        if self.tool in self.MARKUP_TOOLS:
+            pos = self._text_pos(sp, page)
+            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier and self._sel_anchor is not None:
+                self._set_selection(self._sel_anchor, pos)
+            else:
+                self._set_selection(pos, pos)
+            self._selecting = True
+            return True
+        if self.tool == "note":
+            self.noteRequested.emit(page, self._page_point(sp, page))
+            return True
+        if self.tool == "ink":
+            self._start_ink(page, sp)
+            return True
+        return False
+
+    def _start_ink(self, page: int, sp: QPointF) -> None:
+        self._cancel_ink()
+        self._ink = (page, [self._page_point(sp, page)])
+        pen = QPen(self.comment_colors["ink"], max(1.0, self.ink_width * self.zoom))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        self._ink_item = QGraphicsPathItem()
+        self._ink_item.setPen(pen)
+        self._ink_item.setZValue(60)
+        self._ink_item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.scene().addItem(self._ink_item)
+        self._update_ink_path()
+
+    def _extend_ink(self, sp: QPointF) -> None:
+        page, pts = self._ink
+        rect = self.page_scene_rect(page)
+        sp = QPointF(min(max(sp.x(), rect.left()), rect.right()), min(max(sp.y(), rect.top()), rect.bottom()))
+        p = self._page_point(sp, page)
+        if abs(p.x - pts[-1].x) + abs(p.y - pts[-1].y) < 0.8:
+            return
+        pts.append(p)
+        self._update_ink_path()
+
+    def _update_ink_path(self) -> None:
+        if self._ink is None or self._ink_item is None:
+            return
+        page, pts = self._ink
+        tl = self.page_scene_rect(page).topLeft()
+        z = self.zoom
+        path = QPainterPath(QPointF(tl.x() + pts[0].x * z, tl.y() + pts[0].y * z))
+        for p in pts[1:]:
+            path.lineTo(tl.x() + p.x * z, tl.y() + p.y * z)
+        self._ink_item.setPath(path)
+
+    def _cancel_ink(self) -> None:
+        if self._ink_item is not None and self._ink_item.scene() is not None:
+            self._ink_item.scene().removeItem(self._ink_item)
+        self._ink_item = None
+        self._ink = None
+
     # ------------------------------------------------------------------ Maus & Tastatur
     def _is_own_item(self, item: QGraphicsItem | None) -> bool:
         while item is not None:
@@ -1335,7 +1558,12 @@ class PdfView(QGraphicsView):
     def mousePressEvent(self, event):
         if self._ghost is not None:
             self._ghost.hide()
-        if (event.button() == Qt.MouseButton.LeftButton and self.tool and self.doc is not None
+        if (event.button() == Qt.MouseButton.LeftButton and self.tool in self.COMMENT_TOOLS
+                and self.doc is not None and not self._blocks_selection(self.itemAt(event.position().toPoint()))):
+            if self._comment_press(self.mapToScene(event.position().toPoint()), event):
+                event.accept()
+                return
+        if (event.button() == Qt.MouseButton.LeftButton and self.tool in self.TOOLS and self.doc is not None
                 and not self._is_own_item(self.itemAt(event.position().toPoint()))):
             sp = self.mapToScene(event.position().toPoint())
             page = self.page_at(sp)
@@ -1358,6 +1586,13 @@ class PdfView(QGraphicsView):
                 if isinstance(it, TextBoxItem) and it.is_editing():
                     it.clearFocus()
             self.scene().clearSelection()
+            c = self.comment_at(sp) if page is not None else None
+            self._set_comment_selection(c)
+            if c is not None and c.kind not in self.MARKUP_TOOLS:
+                self.clear_selection()  # Notiz/Zeichnung: nur auswählen, kein Textmarkieren
+                self.setFocus()
+                event.accept()
+                return
             if page is None:
                 self.clear_selection()
             else:
@@ -1375,6 +1610,14 @@ class PdfView(QGraphicsView):
     def mouseDoubleClickEvent(self, event):
         if (event.button() == Qt.MouseButton.LeftButton and self.tool is None and self.doc is not None
                 and not self._blocks_selection(self.itemAt(event.position().toPoint()))):
+            c = self.comment_at(self.mapToScene(event.position().toPoint()))
+            if c is not None:  # Doppelklick auf einen Kommentar: Notiztext bearbeiten
+                self._selecting = False
+                self.clear_selection()
+                self._set_comment_selection(c)
+                self.commentAction.emit("edit", c, None)
+                event.accept()
+                return
             self.select_word_at(self.mapToScene(event.position().toPoint()))
             self._selecting = False
             event.accept()
@@ -1382,8 +1625,22 @@ class PdfView(QGraphicsView):
         super().mouseDoubleClickEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if self._ink is not None and event.button() == Qt.MouseButton.LeftButton:
+            page, pts = self._ink
+            self._cancel_ink()
+            if len(pts) >= 2:
+                self.inkDrawn.emit(page, pts)
+            event.accept()
+            return
         if self._selecting and event.button() == Qt.MouseButton.LeftButton:
             self._selecting = False
+            if self.tool in self.MARKUP_TOOLS:
+                if self.has_selection():
+                    self.markupRequested.emit(self.tool)
+                else:
+                    self.clear_selection()
+                event.accept()
+                return
             if self._sel_anchor == self._sel_end:
                 self.clear_selection()  # einfacher Klick ohne Ziehen hebt die Markierung auf
             event.accept()
@@ -1408,11 +1665,14 @@ class PdfView(QGraphicsView):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape and not self.editing_text():
-            if self.tool:
+            if self._ink is not None:
+                self._cancel_ink()
+            elif self.tool:
                 self.set_tool(None)
             else:
                 self.scene().clearSelection()
                 self.clear_selection()
+                self._set_comment_selection(None)
             event.accept()
             return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not self.editing_text() and self.overlays:
@@ -1421,6 +1681,10 @@ class PdfView(QGraphicsView):
             return
         if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and not self.editing_text():
             if self.remove_selected_overlays():
+                event.accept()
+                return
+            if self.selected_comment is not None:
+                self.commentAction.emit("delete", self.selected_comment, None)
                 event.accept()
                 return
         super().keyPressEvent(event)

@@ -10,6 +10,21 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
+## [1.10.0] - 2026-12-23
+
+### Neu
+- **Kommentieren** im neuen Reiter *Kommentieren*:
+  - Text **hervorheben** (Strg+H), **unterstreichen** und **durchstreichen**: Werkzeug wählen und Text mit der Maus
+    überstreichen – oder erst Text markieren und dann auf das Werkzeug klicken.
+  - **Notizen** an eine Stelle heften (Strg+Umschalt+N). Der Text erscheint, wenn die Maus darüber steht.
+  - **Freihand zeichnen** (Strg+Umschalt+P), Stiftstärke fein, mittel oder dick.
+  - **Farbe** je Werkzeug wählbar (Gelb, Grün, Blau, Rosa, Orange, Rot, Schwarz); die Wahl bleibt gespeichert.
+  - Kommentare **anklicken** und mit **Entf** löschen, per **Doppelklick** eine Notiz dazuschreiben oder ändern,
+    per **Rechtsklick** umfärben, löschen oder den markierten Text kopieren.
+  - **Kommentarliste** rechts mit allen Kommentaren des Dokuments; ein Klick springt hin.
+- Kommentare werden als echte PDF-Kommentare gespeichert: Acrobat, die Vorschau am Mac und andere Programme
+  zeigen sie ebenfalls an, und vorhandene Kommentare aus anderen Programmen erscheinen in der Liste.
+
 ## [1.9.0] - 2026-12-23
 
 ### Neu
