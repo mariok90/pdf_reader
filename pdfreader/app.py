@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__, core, icons, theme, winintegration
+from . import __version__, core, icons, printing, theme, winintegration
 from .dialogs import (
     OPEN_FILTER,
     MergeDialog,
@@ -191,6 +191,10 @@ class MainWindow(QMainWindow):
         self.a_save = A("Speichern", self.save, QKeySequence.StandardKey.Save)
         self.a_save_as = A("Speichern unter …", self.save_as, "Ctrl+Shift+S")
         self.a_close = A("Schließen", self.close_document, "Ctrl+W")
+        self.a_print = A("Drucken …", self.print_document, QKeySequence.StandardKey.Print,
+                         "Dokument oder einzelne Seiten drucken (Strg+P)")
+        self.a_print_preview = A("Druckvorschau …", self.print_preview, None,
+                                 "Vorschau, wie die Seiten auf dem Papier liegen")
         self.a_quit = A("Beenden", self.close, "Ctrl+Q")
 
         self.a_merge = A("Neue PDF zusammenstellen …", self.merge_dialog, "Ctrl+M",
@@ -276,6 +280,8 @@ class MainWindow(QMainWindow):
         self.recent_menu = m.addMenu("Zuletzt geöffnet")
         self.recent_menu.aboutToShow.connect(self._fill_recent)
         m.addSeparator()
+        m.addActions([self.a_print, self.a_print_preview])
+        m.addSeparator()
         m.addActions([self.a_close, self.a_quit])
 
         m = mb.addMenu("&Bearbeiten")
@@ -352,7 +358,8 @@ class MainWindow(QMainWindow):
                               self.a_rot_r, self.a_sign, self.a_zoom_in, self.a_zoom_out, self.a_fit_w,
                               self.a_fit_p, self.a_100, self.a_prev, self.a_next, self.a_first,
                               self.a_last, self.a_next_field, *self.tool_actions.values(), self.a_fill_done,
-                              self.a_find, self.a_find_next, self.a_find_prev, self.a_select_all]
+                              self.a_find, self.a_find_next, self.a_find_prev, self.a_select_all,
+                              self.a_print, self.a_print_preview]
 
     # Symbol je Aktion (Name aus icons.PATHS)
     def _icon_map(self) -> dict[QAction, str]:
@@ -372,7 +379,8 @@ class MainWindow(QMainWindow):
                 self.a_theme: "sun-moon", self.a_default: "pin", self.a_about: "info",
                 self.a_find: "search", self.a_find_next: "chevron-down", self.a_find_prev: "chevron-up",
                 self.a_update_check: "refresh-cw", self.a_update_auto: "search-check",
-                self.a_copy: "copy", self.a_select_all: "text-select"}
+                self.a_copy: "copy", self.a_select_all: "text-select", self.a_print: "printer",
+                self.a_print_preview: "file-search"}
 
     def _build_ribbon(self):
         r = self.ribbon = Ribbon(self)
@@ -390,7 +398,8 @@ class MainWindow(QMainWindow):
                         (self.a_default, "Als Standard festlegen"), (self.a_about, "Über"),
                         (self.a_find, "Suchen"), (self.a_find_next, "Weitersuchen"),
                         (self.a_find_prev, "Rückwärts suchen"), (self.a_update_check, "Nach Updates suchen"),
-                        (self.a_update_auto, "Automatisch nach Updates suchen")):
+                        (self.a_update_auto, "Automatisch nach Updates suchen"), (self.a_print, "Drucken"),
+                        (self.a_print_preview, "Druckvorschau")):
             a.setIconText(text)
 
         tab = r.add_tab("Datei")
@@ -400,6 +409,10 @@ class MainWindow(QMainWindow):
         g.small(self.a_save_as)
         g.small(self.a_recent, self.recent_menu, split=False)
         g.small(self.a_close)
+        g.finish()
+        g = r.add_group(tab, "Drucken")
+        g.big(self.a_print)
+        g.small(self.a_print_preview)
         g.finish()
         g = r.add_group(tab, "Updates")
         g.big(self.a_update_check)
@@ -414,6 +427,7 @@ class MainWindow(QMainWindow):
         g = r.add_group(tab, "Datei")
         g.big(self.a_open)
         g.big(self.a_save)
+        g.big(self.a_print)
         g = r.add_group(tab, "Seiten")
         g.big(self.a_merge)
         g.big(self.a_append)
@@ -842,6 +856,39 @@ class MainWindow(QMainWindow):
         return sel or [self.view.current_page()]
 
     # ================================================================== Datei
+    def _print_title(self) -> str:
+        return self.path.name if self.path else "Unbenannt"
+
+    def _prepare_print(self) -> bool:
+        """Offene Eingaben und platzierte Elemente übernehmen, damit sie mitgedruckt werden."""
+        if self.doc is None:
+            return False
+        self.view.close_editor(True)
+        if self.view.overlays:
+            self.view.set_tool(None)
+            self.commit_overlays()
+        return True
+
+    def print_document(self):
+        if not self._prepare_print():
+            return
+        try:
+            n = printing.print_dialog(self, self.doc, self._print_title(), self.view.current_page(),
+                                      self.thumbs.selected_pages())
+        except Exception as e:  # Druckerfehler sollen die App nicht beenden
+            QMessageBox.warning(self, APP_NAME, f"Drucken fehlgeschlagen:\n{e}")
+            return
+        if n:
+            self.statusBar().showMessage(f"{n} Seite{'n' if n != 1 else ''} an den Drucker geschickt.", 5000)
+
+    def print_preview(self):
+        if not self._prepare_print():
+            return
+        sel = self.thumbs.selected_pages()
+        pages = sel if len(sel) > 1 else list(range(self.doc.page_count))
+        dlg = printing.PreviewDialog(self.doc, self._print_title(), pages, self)
+        dlg.exec()
+
     def _ask_save_changes(self) -> bool:
         """True = weitermachen, False = abbrechen."""
         if self.doc is not None:

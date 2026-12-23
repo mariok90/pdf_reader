@@ -11,6 +11,8 @@ Schlanker PDF-Reader und -Editor für Windows und macOS – als Ersatz für Adob
   **Umschalt+Enter**/**Umschalt+F3** zum vorherigen, **Esc** schließt die Suche.
 - **Text markieren und kopieren**: mit der Maus markieren, Doppelklick für ein Wort, **Strg+C** kopiert,
   **Strg+A** markiert alles. Gescannte Seiten ohne Textebene lassen sich (noch) nicht markieren.
+- **Drucken** (Strg+P) mit Druckvorschau: alles, aktuelle Seite, Bereich oder markierte Seiten; Seiten werden
+  aufs Papier eingepasst, Querformat automatisch gedreht.
 - **Neue PDF zusammenstellen** (Strg+M): beliebig viele PDFs und Bilder (PNG, JPG, BMP, TIFF, WebP …) in einer
   frei sortierbaren Liste zu einer neuen PDF zusammenführen. Bilder werden auf Wunsch auf A4 eingepasst,
   Handyfotos automatisch richtig gedreht.
