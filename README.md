@@ -10,7 +10,11 @@ Schlanker PDF-Reader und -Editor für Windows und macOS – als Ersatz für Adob
   Alle Treffer sind gelb markiert, der aktuelle orange; **Enter**/**F3** springt zum nächsten,
   **Umschalt+Enter**/**Umschalt+F3** zum vorherigen, **Esc** schließt die Suche.
 - **Text markieren und kopieren**: mit der Maus markieren, Doppelklick für ein Wort, **Strg+C** kopiert,
-  **Strg+A** markiert alles. Gescannte Seiten ohne Textebene lassen sich (noch) nicht markieren.
+  **Strg+A** markiert alles.
+- **Text erkennen (OCR)**: eingescannte Seiten durchsuchbar und kopierbar machen (*Start → Text erkennen*).
+  Nutzt die eingebaute Texterkennung von Windows 10/11 bzw. macOS, Deutsch und Englisch, ganz ohne Internet.
+  Unter Windows muss dafür die Texterkennung der Sprache installiert sein (bei deutschem Windows üblich; sonst
+  *Einstellungen → Zeit und Sprache → Sprache → Deutsch → Sprachoptionen → Optische Zeichenerkennung*).
 - **Neue PDF zusammenstellen** (Strg+M): beliebig viele PDFs und Bilder (PNG, JPG, BMP, TIFF, WebP …) in einer
   frei sortierbaren Liste zu einer neuen PDF zusammenführen. Bilder werden auf Wunsch auf A4 eingepasst,
   Handyfotos automatisch richtig gedreht.

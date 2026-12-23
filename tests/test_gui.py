@@ -597,3 +597,61 @@ def test_ribbon_and_theme(win, qapp):
     assert win.theme is theme.LIGHT and qapp.palette().text().color().name() == theme.LIGHT.text
     win.set_theme_mode("system")
     assert win.theme in (theme.LIGHT, theme.DARK) and win.theme_actions["system"].isChecked()
+
+
+def test_ocr_makes_scan_searchable(win, qapp, tmp_path, monkeypatch):
+    from pdfreader import ocr, ocrdialog
+
+    class Fake(ocr.OcrEngine):
+        name = "Test-Erkennung"
+        dpi = 72
+
+        def recognize(self, image):
+            return [ocr.OcrWord("Kontoauszug", (50, 60, 200, 80)), ocr.OcrWord("Dezember", (210, 60, 320, 80))]
+
+    # „Scan“: zwei Seiten nur mit Bild
+    png = make_png(tmp_path / "scan.png", 600, 800)
+    doc = fitz.open()
+    for _ in range(2):
+        p = doc.new_page()
+        p.insert_image(p.rect, filename=str(png))
+    path = tmp_path / "scan.pdf"
+    doc.save(path)
+    messages = []
+    monkeypatch.setattr(win.statusBar(), "showMessage", lambda m, t=0: messages.append(m))
+    assert win.open_path(str(path))
+    assert any("Scan" in m for m in messages)
+
+    monkeypatch.setattr(ocr, "engine", lambda refresh=False: Fake())
+    chosen = {}
+
+    def fake_exec(dlg):
+        chosen["skip"] = dlg.skip.isChecked()
+        dlg.r_current.setChecked(True)
+        dlg._accept()
+        return True
+
+    monkeypatch.setattr(ocrdialog.OcrDialog, "exec", fake_exec)
+    win.view.go_to_page(1)
+    pump(qapp)
+    win.a_ocr.trigger()
+    assert chosen["skip"] is True
+    assert win.dirty and len(win._undo) == 1
+    assert "Kontoauszug" in win.doc[1].get_text() and win.doc[0].get_text().strip() == ""
+    assert any("1 Seite(n) erkannt (2 Wörter)" in m for m in messages)
+    from pdfreader import core
+    assert len(core.search_text(win.doc, "dezember", win._text_cache)) == 1
+    win.undo()
+    assert "Kontoauszug" not in win.doc[1].get_text()
+
+
+def test_ocr_without_engine_shows_help(win, qapp, tmp_path, monkeypatch):
+    from pdfreader import ocr, ocrdialog
+    pdf = make_pdf(tmp_path / "a.pdf", 1)
+    win.open_path(str(pdf))
+    monkeypatch.setattr(ocr, "engine", lambda refresh=False: None)
+    shown = []
+    monkeypatch.setattr(ocrdialog.QMessageBox, "exec", lambda self: shown.append(self.text()) or 0)
+    win.a_ocr.trigger()
+    assert len(shown) == 1 and ("Texterkennung" in shown[0] or "Tesseract" in shown[0])
+    assert not win.dirty
