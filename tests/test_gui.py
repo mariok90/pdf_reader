@@ -578,3 +578,22 @@ def test_selection_cleared_after_edit(win, qapp, tmp_path):
     assert win.view.has_selection()
     win._delete([0])
     assert not win.view.has_selection()
+def test_ribbon_and_theme(win, qapp):
+    from pdfreader import theme
+    # Reiter statt Werkzeugleiste; alle wichtigen Aktionen sind über die Reiter erreichbar
+    tabs = [win.ribbon.tabs.tabText(i).replace("&&", "&") for i in range(win.ribbon.tabs.count())]
+    assert tabs == ["Datei", "Start", "Seiten", "Ausfüllen & Unterschreiben", "Ansicht"]
+    on_ribbon = {b.defaultAction() for b in win.ribbon.all_buttons()}
+    for a in (win.a_open, win.a_save, win.a_copy, win.a_select_all, win.a_merge, win.a_extract, win.a_split, win.a_sign,
+              win.a_fill_done, win.a_zoom_in, win.a_theme, *win.tool_actions.values()):
+        assert a in on_ribbon and not a.icon().isNull()
+    # Tastenkürzel funktionieren auch bei ausgeblendeter Menüleiste
+    assert win.a_open in win.actions()
+
+    win.set_theme_mode("dark")
+    assert win.theme is theme.DARK and qapp.palette().window().color().name() == theme.DARK.window
+    assert win.view.backgroundBrush().color().name() == theme.DARK.canvas
+    win.set_theme_mode("light")
+    assert win.theme is theme.LIGHT and qapp.palette().text().color().name() == theme.LIGHT.text
+    win.set_theme_mode("system")
+    assert win.theme in (theme.LIGHT, theme.DARK) and win.theme_actions["system"].isChecked()
