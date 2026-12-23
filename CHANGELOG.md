@@ -25,6 +25,15 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 - Kommentare werden als echte PDF-Kommentare gespeichert: Acrobat, die Vorschau am Mac und andere Programme
   zeigen sie ebenfalls an, und vorhandene Kommentare aus anderen Programmen erscheinen in der Liste.
 
+## [1.9.0] - 2026-12-23
+
+### Neu
+- **Drucken** (Strg+P, *Datei → Drucken* oder *Start → Drucken*): ganzes Dokument, aktuelle Seite, ein
+  Seitenbereich oder die links markierten Seiten. Die Seiten werden aufs Papier eingepasst, Querformat-Seiten
+  automatisch gedreht. Ausgefüllte Felder, Texte, Symbole und Unterschriften werden mitgedruckt.
+- **Druckvorschau** (*Datei → Druckvorschau*): zeigt, wie die Seiten auf dem Papier liegen, und druckt direkt
+  daraus; auf Wunsch in Originalgröße statt eingepasst.
+
 ## [1.8.0] - 2026-12-23
 
 ### Neu
@@ -141,7 +150,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
   weißer Hintergrund wird auf Wunsch entfernt.
 - Windows-EXE und ZIP werden automatisch über GitHub Releases bereitgestellt.
 
-[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.7.0...HEAD
+[Unveröffentlicht]: https://github.com/mariok90/pdf_reader/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.9.0
+[1.8.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.8.0
 [1.7.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.7.0
 [1.6.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.6.0
 [1.5.0]: https://github.com/mariok90/pdf_reader/releases/tag/v1.5.0

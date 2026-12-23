@@ -600,6 +600,28 @@ def test_ribbon_and_theme(win, qapp):
     assert win.theme in (theme.LIGHT, theme.DARK) and win.theme_actions["system"].isChecked()
 
 
+def test_print_commits_overlays_and_passes_pages(win, qapp, tmp_path, monkeypatch):
+    pdf = make_pdf(tmp_path / "druck.pdf", 3)
+    assert win.open_path(str(pdf))
+    pump(qapp)
+    calls = []
+    monkeypatch.setattr(appmod.printing, "print_dialog",
+                        lambda parent, doc, title, current, selected: calls.append(
+                            (doc.page_count, title, current, selected, len(win.view.overlays))) or 3)
+    win.view.add_overlay_at(0, fitz.Point(100, 100), "check")
+    assert len(win.view.overlays) == 1
+    win.thumbs.item(2).setSelected(True)
+    win.a_print.trigger()
+    assert calls == [(3, "druck.pdf", 0, [2], 0)]  # Haken vorher fest übernommen
+    assert "3 Seiten" in win.statusBar().currentMessage()
+    assert win.a_print.shortcut().matches(appmod.QKeySequence("Ctrl+P")) == appmod.QKeySequence.SequenceMatch.ExactMatch
+
+    shown = []
+    monkeypatch.setattr(appmod.printing.PreviewDialog, "exec", lambda self: shown.append(self.pages) or 0)
+    win.a_print_preview.trigger()
+    assert shown == [[0, 1, 2]]
+
+
 def _text_pdf(tmp_path, rotation=0):
     doc = fitz.open()
     p = doc.new_page()
