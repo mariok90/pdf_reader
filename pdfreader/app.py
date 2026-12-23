@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 from . import __version__, core, icons, theme, winintegration
 from .dialogs import (
     OPEN_FILTER,
+    CompressDialog,
     MergeDialog,
     PageRangeDialog,
     SignatureManagerDialog,
@@ -202,6 +203,8 @@ class MainWindow(QMainWindow):
         self.a_delete_range = A("Seiten löschen (Bereich) …", self.delete_range)
         self.a_extract = A("Seiten als neue PDF speichern …", self.extract_dialog, "Ctrl+E",
                            "Ausgewählte Seiten in eine eigene PDF speichern")
+        self.a_compress = A("PDF verkleinern …", self.compress_dialog, None,
+                            "Eine kleinere Kopie der PDF speichern, z. B. zum Mailen")
         self.a_split = A("In Einzelseiten aufteilen …", self.split_dialog, None,
                          "Jede Seite als eigene PDF in einen Ordner speichern")
         self.a_rot_l = A("Nach links drehen", lambda: self.rotate_selected(-90), "Ctrl+Shift+L")
@@ -272,7 +275,7 @@ class MainWindow(QMainWindow):
 
         mb = self.menuBar()
         m = mb.addMenu("&Datei")
-        m.addActions([self.a_open, self.a_save, self.a_save_as])
+        m.addActions([self.a_open, self.a_save, self.a_save_as, self.a_compress])
         self.recent_menu = m.addMenu("Zuletzt geöffnet")
         self.recent_menu.aboutToShow.connect(self._fill_recent)
         m.addSeparator()
@@ -348,7 +351,7 @@ class MainWindow(QMainWindow):
             self.addActions([a for a in menu.actions() if not a.isSeparator() and a.menu() is None])
 
         self._edit_actions = [self.a_save, self.a_save_as, self.a_close, self.a_append, self.a_delete,
-                              self.a_delete_range, self.a_extract, self.a_split, self.a_rot_l,
+                              self.a_delete_range, self.a_extract, self.a_split, self.a_compress, self.a_rot_l,
                               self.a_rot_r, self.a_sign, self.a_zoom_in, self.a_zoom_out, self.a_fit_w,
                               self.a_fit_p, self.a_100, self.a_prev, self.a_next, self.a_first,
                               self.a_last, self.a_next_field, *self.tool_actions.values(), self.a_fill_done,
@@ -372,7 +375,8 @@ class MainWindow(QMainWindow):
                 self.a_theme: "sun-moon", self.a_default: "pin", self.a_about: "info",
                 self.a_find: "search", self.a_find_next: "chevron-down", self.a_find_prev: "chevron-up",
                 self.a_update_check: "refresh-cw", self.a_update_auto: "search-check",
-                self.a_copy: "copy", self.a_select_all: "text-select"}
+                self.a_copy: "copy", self.a_select_all: "text-select",
+                self.a_compress: "shrink"}
 
     def _build_ribbon(self):
         r = self.ribbon = Ribbon(self)
@@ -390,7 +394,8 @@ class MainWindow(QMainWindow):
                         (self.a_default, "Als Standard festlegen"), (self.a_about, "Über"),
                         (self.a_find, "Suchen"), (self.a_find_next, "Weitersuchen"),
                         (self.a_find_prev, "Rückwärts suchen"), (self.a_update_check, "Nach Updates suchen"),
-                        (self.a_update_auto, "Automatisch nach Updates suchen")):
+                        (self.a_update_auto, "Automatisch nach Updates suchen"),
+                        (self.a_compress, "PDF verkleinern")):
             a.setIconText(text)
 
         tab = r.add_tab("Datei")
@@ -401,6 +406,9 @@ class MainWindow(QMainWindow):
         g.small(self.a_recent, self.recent_menu, split=False)
         g.small(self.a_close)
         g.finish()
+        g = r.add_group(tab, "Optimieren")
+        g.big(self.a_compress)
+
         g = r.add_group(tab, "Updates")
         g.big(self.a_update_check)
         g.small(self.a_update_auto)
@@ -1087,6 +1095,74 @@ class MainWindow(QMainWindow):
             return
         self._remember_dir(path)
         self.statusBar().showMessage(f"{len(dlg.indices)} Seite(n) gespeichert: {path}", 6000)
+
+    def compress_dialog(self):
+        if self.doc is None:
+            return
+        self.view.close_editor(True)
+        self.commit_overlays()
+        unchanged_file = self.path is not None and not self.dirty and self.path.exists()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            before = self.path.stat().st_size if unchanged_file else core.pdf_size(self.doc)
+        finally:
+            QApplication.restoreOverrideCursor()
+        dlg = CompressDialog(self, before, self.settings.value("compress_level", "balanced"))
+        if not dlg.exec():
+            return
+        level = dlg.level()
+        self.settings.setValue("compress_level", level.key)
+        self.statusBar().showMessage("PDF wird verkleinert …")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            data = core.compress_pdf(self.doc, level)
+        except Exception as e:  # noqa: BLE001
+            self._error("Verkleinern fehlgeschlagen.", e)
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+            self.statusBar().clearMessage()
+        after = len(data)
+        if after >= before * 0.98:
+            hint = ("" if level.dpi is not None and level is core.COMPRESS_LEVELS[-1]
+                    else " Mit einer stärkeren Stufe klappt es vielleicht.")
+            QMessageBox.information(
+                self, APP_NAME,
+                f"Die PDF lässt sich mit der Stufe „{level.label}“ nicht nennenswert verkleinern "
+                f"({core.format_size(before)} → {core.format_size(after)}).{hint}")
+            return
+        stem = self.path.stem if self.path else "Dokument"
+        start = str(Path(self._last_dir()) / f"{stem}_klein.pdf")
+        path, _ = QFileDialog.getSaveFileName(self, "Verkleinerte PDF speichern", start, "PDF (*.pdf)")
+        if not path:
+            return
+        if not path.lower().endswith(".pdf"):
+            path += ".pdf"
+        path = Path(path)
+        try:
+            core.save_bytes(data, path)
+        except Exception as e:  # noqa: BLE001
+            self._error("Speichern fehlgeschlagen.", e)
+            return
+        self._remember_dir(path)
+        percent = round(100 * (1 - after / before))
+        msg = f"{core.format_size(before)} → {core.format_size(after)} (−{percent} %)"
+        self.statusBar().showMessage(f"Verkleinert gespeichert: {path}  {msg}", 8000)
+        if self.path is not None and path.resolve() == self.path.resolve():
+            # Original überschrieben: die neue Fassung laden, damit Ansicht und Datei übereinstimmen.
+            # Ungespeicherte Änderungen stecken in der verkleinerten Fassung mit drin.
+            self.dirty = False
+            self.open_path(str(path))
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle(APP_NAME)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(f"Die verkleinerte PDF ist gespeichert:\n{path.name}\n\n{msg}")
+        b_open = box.addButton("Öffnen", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Schließen", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is b_open:
+            self.open_path(str(path))
 
     def split_dialog(self):
         if self.doc is None:

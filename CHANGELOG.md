@@ -10,6 +10,15 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
+## [1.12.0] - 2026-12-23
+
+### Neu
+- **PDF verkleinern** (Reiter *Datei* → *PDF verkleinern*, auch im Menü *Datei*): speichert eine kleinere Kopie,
+  z. B. zum Mailen oder Hochladen. Drei Stufen: *Verlustfrei* (nur aufräumen und dichter packen),
+  *Ausgewogen* (Bilder auf 150 dpi, empfohlen) und *Stark* (Bilder auf 96 dpi, kleinste Datei).
+  Vorher und nachher wird die Dateigröße angezeigt, die neue Datei lässt sich gleich öffnen.
+  Das Original bleibt unverändert; Formularfelder und Schwarzweiß-Scans bleiben erhalten.
+
 ## [1.8.0] - 2026-12-23
 
 ### Neu
