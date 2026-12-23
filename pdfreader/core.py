@@ -804,7 +804,20 @@ def add_note(doc: fitz.Document, page_index: int, point: fitz.Point | Sequence[f
     pr.normalize()
     dx = max(pr.x0 - r.x0, 0) - max(r.x1 - pr.x1, 0)
     dy = max(pr.y0 - r.y0, 0) - max(r.y1 - pr.y1, 0)
-    annot = page.add_text_annot(fitz.Point(r.x0 + dx, r.y0 + dy), text, icon="Comment")
+    pos = fitz.Point(r.x0 + dx, r.y0 + dy)
+    annot = page.add_text_annot(pos, text, icon="Comment")
+    # Wo das Symbol auf gedrehten Seiten landet, hängt von der PyMuPDF-Version ab: nachmessen und
+    # notfalls an die gewünschte Stelle versetzen.
+    want = (r + (dx, dy, dx, dy)) * page.rotation_matrix
+    got = fitz.Rect(annot.rect) * page.rotation_matrix
+    want.normalize()
+    got.normalize()
+    shift = fitz.Point((want.x0 + want.x1 - got.x0 - got.x1) / 2, (want.y0 + want.y1 - got.y0 - got.y1) / 2)
+    if abs(shift.x) + abs(shift.y) > 0.5:
+        m = page.derotation_matrix
+        v = (got.tl + shift) * m - got.tl * m
+        page.delete_annot(annot)
+        annot = page.add_text_annot(pos + v, text, icon="Comment")
     return _finish_annot(annot, color, text)
 
 
