@@ -492,3 +492,89 @@ def test_field_editor_text_visible_in_dark_mode(win, qapp, tmp_path):
             assert dark_pixels > 60, f"Feld {index}: getippter Text nicht sichtbar ({dark_pixels})"
     finally:
         qapp.setPalette(old)
+
+
+def _drag(view, a, b):
+    vp = view.viewport()
+    QTest.mousePress(vp, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, a)
+    for t in (0.3, 0.6, 1.0):
+        p = a + (b - a) * t
+        QTest.mouseMove(vp, p)
+    QTest.mouseRelease(vp, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, b)
+
+
+def _vp(view, page, x, y):
+    tl = view.page_scene_rect(page).topLeft()
+    return view.mapFromScene(tl.x() + x * view.zoom, tl.y() + y * view.zoom)
+
+
+def test_select_and_copy_text(win, qapp, tmp_path):
+    doc = fitz.open()
+    p = doc.new_page()
+    p.insert_text((72, 100), "Erste Zeile mit Text", fontname="helv", fontsize=14)
+    p.insert_text((72, 130), "Zweite Zeile hier", fontname="helv", fontsize=14)
+    doc.new_page().insert_text((72, 100), "Seite zwei", fontname="helv", fontsize=14)
+    path = tmp_path / "text.pdf"
+    doc.save(path)
+    assert win.open_path(str(path))
+    pump(qapp)
+    view = win.view
+    view.set_zoom(1.0)
+    view.go_to_page(0)
+    pump(qapp)
+    QApplication.clipboard().clear()
+
+    _drag(view, _vp(view, 0, 70, 95), _vp(view, 0, 400, 126))
+    pump(qapp)
+    assert view.selected_text() == "Erste Zeile mit Text\nZweite Zeile hier"
+    assert len(view._sel_items) == 2
+    win.a_copy.trigger()
+    assert QApplication.clipboard().text() == "Erste Zeile mit Text\nZweite Zeile hier"
+
+    # Doppelklick markiert ein Wort
+    QTest.mouseDClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                      _vp(view, 0, 80, 126))
+    assert view.selected_text() == "Zweite"
+
+    # einfacher Klick hebt die Markierung auf
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     _vp(view, 0, 300, 400))
+    assert not view.has_selection() and view._sel_items == []
+
+    # Alles auswählen über alle Seiten; Markierung überlebt Zoom
+    win.a_select_all.trigger()
+    assert view.selected_text() == "Erste Zeile mit Text\nZweite Zeile hier\nSeite zwei"
+    view.set_zoom(1.5)
+    assert len(view._sel_items) == 3
+    QTest.keyClick(view, Qt.Key.Key_Escape)
+    assert not view.has_selection()
+
+
+def test_selection_does_not_steal_clicks_from_fields_and_tools(win, qapp, tmp_path):
+    from tests.test_core import make_form
+    assert win.open_path(str(make_form(tmp_path / "form.pdf")))
+    pump(qapp)
+    view = win.view
+    f = view.fields[0]
+    view.go_to_page(f.page)
+    pump(qapp)
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     _vp(view, f.page, f.rect.x0 + 5, f.rect.y0 + 5))
+    pump(qapp)
+    assert view.editor_widget() is not None and not view.has_selection()
+    view.close_editor(False)
+    # mit aktivem Werkzeug setzt ein Klick ein Element statt zu markieren
+    win.toggle_tool("check")
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     _vp(view, f.page, 300, 600))
+    assert len(view.overlays) == 1 and not view.has_selection()
+
+
+def test_selection_cleared_after_edit(win, qapp, tmp_path):
+    pdf = make_pdf(tmp_path / "a.pdf", 2)
+    assert win.open_path(str(pdf))
+    pump(qapp)
+    win.view.select_all()
+    assert win.view.has_selection()
+    win._delete([0])
+    assert not win.view.has_selection()

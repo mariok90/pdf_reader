@@ -343,3 +343,38 @@ def test_search_uses_cache():
     assert set(cache) == {0, 1}
     cache[1] = core.PageText("", "", [], [])  # Cache wird wirklich benutzt
     assert len(core.search_text(doc, "ärger", cache)) == 2
+
+
+# ---------------------------------------------------------------------------- Text markieren
+def _two_lines():
+    doc = fitz.open()
+    p = doc.new_page()
+    p.insert_text((72, 100), "Hallo Welt, das ist Zeile eins.", fontname="helv", fontsize=12)
+    p.insert_text((72, 120), "Und hier Zeile zwei.", fontname="helv", fontsize=12)
+    return doc, core.page_text(p)
+
+
+def test_char_at_and_text_range_keep_line_breaks():
+    _doc, pt = _two_lines()
+    a = core.char_at(pt, (72, 96))
+    b = core.char_at(pt, (500, 116))  # rechts neben Zeile zwei: bis zum Zeilenende
+    assert a == 0
+    assert core.text_range(pt, a, b) == "Hallo Welt, das ist Zeile eins.\nUnd hier Zeile zwei."
+    assert core.char_at(pt, (500, 500), snap=False) is None
+    assert core.char_at(pt, (73, 96), snap=False) == 0
+
+
+def test_word_bounds():
+    _doc, pt = _two_lines()
+    i = pt.text.index("Welt")
+    a, b = core.word_bounds(pt, i + 2)
+    assert pt.text[a:b] == "Welt"
+    i = pt.text.index("eins")
+    a, b = core.word_bounds(pt, i)
+    assert pt.text[a:b] == "eins"  # Punkt am Satzende nicht mit markieren
+
+
+def test_line_rects_one_per_line():
+    _doc, pt = _two_lines()
+    rects = core.line_rects(pt, pt.text.index("eins"), pt.text.index("hier") + 4)
+    assert len(rects) == 2 and rects[0].y1 < rects[1].y1

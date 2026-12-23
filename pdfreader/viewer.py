@@ -17,6 +17,7 @@ from PySide6.QtGui import (
     QTextOption,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QGraphicsItem,
     QGraphicsPixmapItem,
@@ -457,6 +458,7 @@ class PdfView(QGraphicsView):
     toolChanged = Signal(object)  # None oder Werkzeugname
     overlaysChanged = Signal(int)  # Anzahl noch nicht fest eingefügter Elemente
     finishRequested = Signal()  # Enter: alles fest übernehmen
+    selectionChanged = Signal(bool)  # Text markiert ja/nein
 
     TOOLS = ("text", *core.SYMBOLS, "signature")
 
@@ -499,6 +501,14 @@ class PdfView(QGraphicsView):
         self.search_hits: list[core.SearchHit] = []
         self.search_index = -1
         self._search_items: list[list[QGraphicsRectItem]] = []
+
+        # Text markieren: (Seite, Zeichenindex) von Anfang (Anker) und Ende der Markierung
+        self.text_cache: dict[int, core.PageText] = {}  # wird vom Hauptfenster geteilt
+        self._sel_anchor: tuple[int, int] | None = None
+        self._sel_end: tuple[int, int] | None = None
+        self._sel_items: list[QGraphicsRectItem] = []
+        self._selecting = False
+        self._ibeam = False
         self.viewport().setMouseTracking(True)
 
         self._render_timer = QTimer(self)
@@ -513,6 +523,7 @@ class PdfView(QGraphicsView):
         page = self._current if keep_position else 0
         self.close_editor(False)
         self.clear_overlays()
+        self._set_selection(None, None, redraw=False)
         self.doc = doc
         self.fields = core.form_fields(doc) if doc is not None else []
         self._layout()
@@ -542,6 +553,7 @@ class PdfView(QGraphicsView):
         # Python-Verweise vor scene.clear() lösen, sonst können sie auf gelöschte Qt-Objekte zeigen
         self._field_items = []
         self._search_items = []
+        self._sel_items = []
         self._bg_items, self._pix_items, self._rendered = [], [], []
         scene.clear()
         if self.doc is None:
@@ -569,6 +581,7 @@ class PdfView(QGraphicsView):
                 self._place_overlay(it, st[0], fitz.Point(st[1].x0, st[1].y0))
         self._build_field_items()
         self._draw_search()
+        self._draw_selection()
         self._render_timer.start()
 
     def page_scene_rect(self, index: int) -> QRectF:
@@ -864,6 +877,7 @@ class PdfView(QGraphicsView):
             return
         self.tool = tool
         self._remove_ghost()
+        self._ibeam = False
         cursor = {None: Qt.CursorShape.ArrowCursor, "text": Qt.CursorShape.IBeamCursor}.get(
             tool, Qt.CursorShape.CrossCursor)
         self.viewport().setCursor(cursor)
@@ -980,6 +994,16 @@ class PdfView(QGraphicsView):
     def mouseMoveEvent(self, event):
         if self.tool:
             self._update_ghost(self.mapToScene(event.position().toPoint()))
+        elif self._selecting:
+            vp = event.position().toPoint()
+            self._autoscroll(vp)
+            pos = self._text_pos(self.mapToScene(vp))
+            if pos is not None and pos != self._sel_end:
+                self._set_selection(self._sel_anchor, pos)
+            event.accept()
+            return
+        else:
+            self._update_text_cursor(event.position().toPoint())
         super().mouseMoveEvent(event)
 
     def remove_overlay(self, item: QGraphicsItem) -> None:
@@ -1128,6 +1152,170 @@ class PdfView(QGraphicsView):
         self.ensureVisible(r, 60, 20)  # waagrecht (und falls nötig senkrecht) sichtbar machen
         self._on_scroll()
 
+    # ------------------------------------------------------------------ Text markieren
+    SELECTION_COLOR = QColor(0, 120, 215, 80)
+
+    def page_text(self, index: int) -> core.PageText:
+        pt = self.text_cache.get(index)
+        if pt is None:
+            pt = core.page_text(self.doc[index])
+            self.text_cache[index] = pt
+        return pt
+
+    def _page_point(self, scene_pos: QPointF, page: int) -> fitz.Point:
+        tl = self.page_scene_rect(page).topLeft()
+        return fitz.Point((scene_pos.x() - tl.x()) / self.zoom, (scene_pos.y() - tl.y()) / self.zoom)
+
+    def _nearest_page(self, scene_pos: QPointF) -> int | None:
+        if not self._bg_items:
+            return None
+        page = self.page_at(scene_pos)
+        if page is None:
+            y = scene_pos.y()
+            page = min(range(len(self._bg_items)), key=lambda i: abs(self._bg_items[i].rect().center().y() - y))
+        return page
+
+    def _text_pos(self, scene_pos: QPointF, page: int | None = None) -> tuple[int, int] | None:
+        """(Seite, Zeichenindex) für eine Szenenposition; zwischen Seiten an Anfang/Ende einrasten."""
+        if page is None:
+            page = self._nearest_page(scene_pos)
+        if page is None:
+            return None
+        pt = self.page_text(page)
+        if not pt.text:
+            return (page, 0)
+        rect = self.page_scene_rect(page)
+        if scene_pos.y() < rect.top():
+            return (page, 0)
+        if scene_pos.y() > rect.bottom():
+            return (page, len(pt.text))
+        idx = core.char_at(pt, self._page_point(scene_pos, page))
+        return (page, 0 if idx is None else idx)
+
+    def has_selection(self) -> bool:
+        return bool(self.selection_ranges())
+
+    def selection_ranges(self) -> list[tuple[int, int, int]]:
+        """[(Seite, Start, Ende)] der Markierung, in Lesereihenfolge."""
+        if self._sel_anchor is None or self._sel_end is None or self.doc is None:
+            return []
+        a, b = sorted([self._sel_anchor, self._sel_end])
+        out = []
+        for page in range(a[0], b[0] + 1):
+            if page >= self.doc.page_count:
+                break
+            n = len(self.page_text(page).text)
+            start = a[1] if page == a[0] else 0
+            end = b[1] if page == b[0] else n
+            if end > start:
+                out.append((page, start, min(end, n)))
+        return out
+
+    def selected_text(self) -> str:
+        parts = [core.text_range(self.page_text(p), s, e) for p, s, e in self.selection_ranges()]
+        return "\n".join(t for t in parts if t)
+
+    def copy_selection(self) -> bool:
+        text = self.selected_text()
+        if not text:
+            return False
+        QApplication.clipboard().setText(text)
+        return True
+
+    def select_all(self) -> None:
+        if self.doc is None or self.doc.page_count == 0:
+            return
+        last = self.doc.page_count - 1
+        self._set_selection((0, 0), (last, len(self.page_text(last).text)))
+
+    def clear_selection(self) -> None:
+        self._set_selection(None, None)
+
+    def select_word_at(self, scene_pos: QPointF) -> None:
+        page = self.page_at(scene_pos)
+        if page is None:
+            return
+        pt = self.page_text(page)
+        idx = core.char_at(pt, self._page_point(scene_pos, page), snap=False)
+        if idx is None:
+            return
+        a, b = core.word_bounds(pt, idx)
+        self._set_selection((page, a), (page, b))
+
+    def _set_selection(self, anchor, end, redraw: bool = True) -> None:
+        had = self.has_selection() if self.doc is not None else False
+        self._sel_anchor, self._sel_end = anchor, end
+        if redraw:
+            self._draw_selection()
+        has = self.has_selection() if self.doc is not None else False
+        if has or had:
+            self.selectionChanged.emit(has)
+
+    def _draw_selection(self) -> None:
+        scene = self.scene()
+        for it in self._sel_items:
+            if it.scene() is not None:
+                scene.removeItem(it)
+        self._sel_items = []
+        if not self._bg_items:
+            return
+        z = self.zoom
+        for page, start, end in self.selection_ranges():
+            if page >= len(self._bg_items):
+                continue
+            tl = self.page_scene_rect(page).topLeft()
+            for r in core.line_rects(self.page_text(page), start, end):
+                it = QGraphicsRectItem(QRectF(tl.x() + r.x0 * z, tl.y() + r.y0 * z, r.width * z, r.height * z))
+                it.setPen(QPen(Qt.PenStyle.NoPen))
+                it.setBrush(QBrush(self.SELECTION_COLOR))
+                it.setZValue(41)
+                it.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+                scene.addItem(it)
+                self._sel_items.append(it)
+
+    def _blocks_selection(self, item: QGraphicsItem | None) -> bool:
+        """Elemente, die selbst auf die Maus reagieren (Felder, eingefügte Elemente, Editor)."""
+        while item is not None:
+            if self._is_own_item(item) or isinstance(item, FieldItem):
+                return True
+            item = item.parentItem()
+        return False
+
+    def _update_text_cursor(self, view_pos) -> None:
+        over_text = False
+        if self.tool is None and self.doc is not None and not self._blocks_selection(self.itemAt(view_pos)):
+            sp = self.mapToScene(view_pos)
+            page = self.page_at(sp)
+            if page is not None:
+                over_text = core.char_at(self.page_text(page), self._page_point(sp, page), snap=False) is not None
+        if over_text != self._ibeam:
+            self._ibeam = over_text
+            self.viewport().setCursor(Qt.CursorShape.IBeamCursor if over_text else Qt.CursorShape.ArrowCursor)
+
+    def _autoscroll(self, view_pos) -> None:
+        h = self.viewport().height()
+        sb = self.verticalScrollBar()
+        if view_pos.y() < 20:
+            sb.setValue(sb.value() - 30)
+        elif view_pos.y() > h - 20:
+            sb.setValue(sb.value() + 30)
+
+    def contextMenuEvent(self, event):
+        if self.tool is None and self.doc is not None and not self._blocks_selection(self.itemAt(event.pos())):
+            from PySide6.QtWidgets import QMenu
+            m = QMenu(self)
+            a_copy = m.addAction("Kopieren")
+            a_copy.setEnabled(self.has_selection())
+            a_all = m.addAction("Alles auswählen")
+            chosen = m.exec(event.globalPos())
+            if chosen is a_copy:
+                self.copy_selection()
+            elif chosen is a_all:
+                self.select_all()
+            event.accept()
+            return
+        super().contextMenuEvent(event)
+
     # ------------------------------------------------------------------ Maus & Tastatur
     def _is_own_item(self, item: QGraphicsItem | None) -> bool:
         while item is not None:
@@ -1153,7 +1341,46 @@ class PdfView(QGraphicsView):
                 self.add_overlay_at(page, pt)  # Werkzeug bleibt aktiv: beliebig viele setzen, Esc beendet
                 event.accept()
                 return
+        if (event.button() == Qt.MouseButton.LeftButton and self.tool is None and self.doc is not None
+                and not self._blocks_selection(self.itemAt(event.position().toPoint()))):
+            sp = self.mapToScene(event.position().toPoint())
+            page = self.page_at(sp)
+            self.close_editor(True)
+            for it in self.overlays:
+                if isinstance(it, TextBoxItem) and it.is_editing():
+                    it.clearFocus()
+            self.scene().clearSelection()
+            if page is None:
+                self.clear_selection()
+            else:
+                pos = self._text_pos(sp, page)
+                if event.modifiers() & Qt.KeyboardModifier.ShiftModifier and self._sel_anchor is not None:
+                    self._set_selection(self._sel_anchor, pos)  # Umschalt+Klick erweitert
+                else:
+                    self._set_selection(pos, pos)
+                self._selecting = True
+            self.setFocus()
+            event.accept()
+            return
         super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if (event.button() == Qt.MouseButton.LeftButton and self.tool is None and self.doc is not None
+                and not self._blocks_selection(self.itemAt(event.position().toPoint()))):
+            self.select_word_at(self.mapToScene(event.position().toPoint()))
+            self._selecting = False
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._selecting and event.button() == Qt.MouseButton.LeftButton:
+            self._selecting = False
+            if self._sel_anchor == self._sel_end:
+                self.clear_selection()  # einfacher Klick ohne Ziehen hebt die Markierung auf
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     _EDIT_CTRL_KEYS = {Qt.Key.Key_Z, Qt.Key.Key_Y, Qt.Key.Key_A, Qt.Key.Key_C, Qt.Key.Key_V, Qt.Key.Key_X,
                        Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Home, Qt.Key.Key_End,
@@ -1177,6 +1404,7 @@ class PdfView(QGraphicsView):
                 self.set_tool(None)
             else:
                 self.scene().clearSelection()
+                self.clear_selection()
             event.accept()
             return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not self.editing_text() and self.overlays:
