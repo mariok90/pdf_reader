@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import sys
 import tempfile
 import uuid
 from dataclasses import dataclass, field
@@ -696,6 +697,255 @@ def search_text(doc: fitz.Document, query: str, cache: dict[int, PageText] | Non
                 cache[i] = pt
         hits.extend(find_in_page(pt, i, query))
     return hits
+
+
+# ------------------------------------------------------------------ Vorhandenen Text ändern
+@dataclass
+class TextLine:
+    """Eine Textzeile der Seite, wie sie zum Bearbeiten angeboten wird.
+
+    `rect` ist in Koordinaten der angezeigten Seite (nach Drehung), `raw_rect` und `origin` (Grundlinie
+    am Zeilenanfang) in ungedrehten PDF-Koordinaten. Stil (Schrift, Größe, Farbe) ist der des Abschnitts
+    mit den meisten Zeichen."""
+    page: int
+    rect: fitz.Rect
+    raw_rect: fitz.Rect
+    text: str
+    origin: fitz.Point
+    direction: tuple[float, float]
+    size: float
+    color: tuple[float, float, float]
+    font: str
+    bold: bool
+    italic: bool
+    serif: bool
+    mono: bool
+
+
+def _strip_subset(name: str) -> str:
+    """'ABCDEF+Arial-Bold' -> 'Arial-Bold'"""
+    if len(name) > 7 and name[6] == "+" and name[:6].isalpha() and name[:6].isupper():
+        return name[7:]
+    return name
+
+
+def _style_from_span(span: dict) -> tuple[bool, bool, bool, bool]:
+    name = _strip_subset(span.get("font", "")).lower()
+    flags = span.get("flags", 0)
+    bold = bool(flags & 16) or any(k in name for k in ("bold", "black", "heavy", "semibold", "demi"))
+    italic = bool(flags & 2) or "italic" in name or "oblique" in name
+    mono = bool(flags & 8) or any(k in name for k in ("courier", "mono", "consolas"))
+    serif = not mono and (bool(flags & 4) or any(k in name for k in ("times", "serif", "roman", "georgia",
+                                                                       "garamond", "cambria", "minion",
+                                                                       "palatino", "book antiqua")))
+    if "sans" in name or "arial" in name or "helvetica" in name or "calibri" in name:
+        serif = False
+    return bold, italic, serif, mono
+
+
+def text_lines(page: fitz.Page) -> list[TextLine]:
+    """Alle waagrecht oder senkrecht laufenden Textzeilen der Seite (schräger Text wird ausgelassen)."""
+    out: list[TextLine] = []
+    mat = page.rotation_matrix
+    raw = page.get_text("dict", flags=fitz.TEXT_MEDIABOX_CLIP)
+    for block in raw.get("blocks", []):
+        if block.get("type", 0) != 0:
+            continue
+        for line in block.get("lines", []):
+            spans = [s for s in line.get("spans", []) if s.get("text", "")]
+            text = "".join(s["text"] for s in spans)
+            if not text.strip():
+                continue
+            dx, dy = line.get("dir", (1, 0))
+            if min(abs(dx), abs(dy)) > 1e-3:
+                continue  # schräg: lässt sich nicht sauber ersetzen
+            main = max(spans, key=lambda s: len(s["text"].strip()))
+            bold, italic, serif, mono = _style_from_span(main)
+            c = main.get("color", 0)
+            color = (((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255)
+            raw_rect = fitz.Rect(line["bbox"])
+            out.append(TextLine(page.number, raw_rect * mat, raw_rect, text, fitz.Point(spans[0]["origin"]),
+                                (round(dx), round(dy)), float(main.get("size", 11)), color,
+                                _strip_subset(main.get("font", "")), bold, italic, serif, mono))
+    return out
+
+
+def text_line_at(lines: Sequence[TextLine], point: fitz.Point | Sequence[float]) -> TextLine | None:
+    """Zeile unter `point` (Koordinaten der angezeigten Seite); bei Überlappung die kleinste."""
+    x, y = float(point[0]), float(point[1])
+    hits = [ln for ln in lines if ln.rect.x0 - 1 <= x <= ln.rect.x1 + 1 and ln.rect.y0 <= y <= ln.rect.y1]
+    return min(hits, key=lambda ln: ln.rect.width * ln.rect.height) if hits else None
+
+
+def fallback_font_code(line: TextLine) -> str:
+    """Eingebaute Ersatzschrift (Helvetica/Times/Courier-Nachbau) im Stil der Zeile."""
+    family = "co" if line.mono else "ti" if line.serif else "he"
+    regular = {"he": "helv", "ti": "tiro", "co": "cour"}[family]
+    if line.bold and line.italic:
+        return family + "bi"
+    if line.bold:
+        return family + "bo"
+    if line.italic:
+        return family + "it"
+    return regular
+
+
+def _usable_font(font: fitz.Font, text: str) -> bool:
+    """Hat die Schrift für jedes Zeichen eine echte (nicht leere) Glyphe?"""
+    for ch in set(text):
+        if ch.isspace():
+            continue
+        if not font.has_glyph(ord(ch)):
+            return False
+        try:
+            if fitz.Rect(font.glyph_bbox(ord(ch))).is_empty:
+                return False
+        except Exception:  # noqa: BLE001
+            return False
+    return True
+
+
+def _original_font(page: fitz.Page, line: TextLine, text: str) -> tuple[str, bytes] | None:
+    """Eingebettete Originalschrift der Zeile, falls sie alle Zeichen des neuen Textes enthält.
+
+    Eingebettete Schriften sind oft nur Teilmengen oder ohne Zeichentabelle; dann None."""
+    doc = page.parent
+    for xref, ext, ftype, basefont, *_ in page.get_fonts(full=True):
+        if _strip_subset(basefont) != line.font or ext in ("n/a", "") or ftype == "Type3":
+            continue
+        try:
+            buf = doc.extract_font(xref)[3]
+            if not buf:
+                continue
+            font = fitz.Font(fontbuffer=buf)
+        except Exception:  # noqa: BLE001
+            continue
+        if _usable_font(font, text):
+            return f"EditF{xref}", buf
+    return None
+
+
+_STYLE_IGNORE = {"regular", "book", "normal", "plain", "roman", "mt", "ps", "psmt"}
+
+
+def font_key(name: str) -> tuple[str, bool, bool]:
+    """Schriftname vergleichbar machen: (Familie, fett, kursiv).
+
+    'ABCDEF+Arial-BoldMT', 'Arial,Bold' und 'Arial Bold' ergeben alle ('arial', True, False)."""
+    name = _strip_subset(name)
+    family, _, style = name.replace(",", "-").partition("-")
+    family = re.sub(r"(PSMT|MT|PS)$", "", family.strip())
+    style = re.sub(r"MT$", "", style)
+    words = [w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", family)]
+    style_words = [w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", style)]
+    bold = italic = False
+    rest: list[str] = []
+    # Stilwörter am Ende des Familiennamens ("DejaVu Sans Bold") wie den Stilteil behandeln
+    while words and words[-1] in ("bold", "italic", "oblique", "regular", "book", "normal"):
+        style_words.insert(0, words.pop())
+    for w in style_words:
+        if w == "bold":
+            bold = True
+        elif w in ("italic", "oblique", "it"):
+            italic = True
+        elif w not in _STYLE_IGNORE:
+            rest.append(w)
+    return "".join(words + rest), bold, italic
+
+
+def _font_dirs() -> list[Path]:
+    home = Path.home()
+    if sys.platform.startswith("win"):
+        dirs = [Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"]
+        if os.environ.get("LOCALAPPDATA"):
+            dirs.append(Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "Windows" / "Fonts")
+    elif sys.platform == "darwin":
+        dirs = [Path("/System/Library/Fonts"), Path("/Library/Fonts"), home / "Library" / "Fonts"]
+    else:
+        dirs = [Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), home / ".local/share/fonts",
+                home / ".fonts"]
+    return [d for d in dirs if d.is_dir()]
+
+
+_system_fonts: dict[tuple[str, bool, bool], Path] | None = None
+
+
+def system_fonts(dirs: Sequence[Path] | None = None) -> dict[tuple[str, bool, bool], Path]:
+    """Installierte Schriften nach font_key (einmal eingelesen und gemerkt)."""
+    global _system_fonts
+    if dirs is None and _system_fonts is not None:
+        return _system_fonts
+    index: dict[tuple[str, bool, bool], Path] = {}
+    for d in (dirs if dirs is not None else _font_dirs()):
+        for f in sorted(Path(d).rglob("*")):
+            if f.suffix.lower() not in (".ttf", ".otf", ".ttc"):
+                continue
+            try:
+                name = fitz.Font(fontfile=str(f)).name
+            except Exception:  # noqa: BLE001
+                continue
+            index.setdefault(font_key(name), f)
+    if dirs is None:
+        _system_fonts = index
+    return index
+
+
+def _system_font(line: TextLine, text: str) -> tuple[str, bytes] | None:
+    """Gleichnamige installierte Schrift (z. B. Arial, Calibri unter Windows)."""
+    family, bold, italic = font_key(line.font)
+    if not family:
+        return None
+    fonts = system_fonts()
+    path = fonts.get((family, bold, italic)) or fonts.get((family, line.bold, line.italic))
+    if path is None:
+        return None
+    try:
+        font = fitz.Font(fontfile=str(path))
+    except Exception:  # noqa: BLE001
+        return None
+    if not _usable_font(font, text):
+        return None
+    return "EditS" + re.sub(r"[^A-Za-z0-9]", "", path.stem)[:20], font.buffer
+
+
+def replace_text_line(doc: fitz.Document, line: TextLine, new_text: str) -> str:
+    """Ersetzt den Text einer Zeile: alter Text wird entfernt (Hintergrund und Grafiken bleiben),
+    der neue an derselben Grundlinie in Größe und Farbe des Originals geschrieben.
+
+    Schrift: die eingebettete Originalschrift, wenn sie alle Zeichen hat, sonst die gleichnamige
+    installierte Schrift, sonst ein eingebauter Nachbau (Helvetica/Times/Courier) im selben Stil.
+    Gibt "original", "system", "none" (Zeile gelöscht) oder den Code der Ersatzschrift zurück."""
+    page = doc[line.page]
+    new_text = new_text.replace("\n", " ").replace("\t", " ")
+    # Nur die Mitte der Zeile schwärzen, damit Ober-/Unterlängen der Nachbarzeilen nicht mit entfernt werden
+    r = fitz.Rect(line.raw_rect)
+    if line.direction[0]:  # waagrecht
+        pad = r.height * 0.2
+        r = fitz.Rect(r.x0, r.y0 + pad, r.x1, r.y1 - pad)
+    else:
+        pad = r.width * 0.2
+        r = fitz.Rect(r.x0 + pad, r.y0, r.x1 - pad, r.y1)
+    page.add_redact_annot(r, fill=False, cross_out=False)
+    page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE,
+                          text=fitz.PDF_REDACT_TEXT_REMOVE)
+    if not new_text.strip():
+        return "none"
+    orig = _original_font(page, line, new_text)
+    system = _system_font(line, new_text) if orig is None else None
+    if orig is not None:
+        fontname, buf = orig
+        used = "original"
+    elif system is not None:
+        fontname, buf = system
+        used = "system"
+    else:
+        code = fallback_font_code(line)
+        fontname, buf, used = f"Edit{code}", fitz.Font(code).buffer, code
+    page.insert_font(fontname=fontname, fontbuffer=buf)
+    rotate = {(1, 0): 0, (0, -1): 90, (-1, 0): 180, (0, 1): 270}[tuple(line.direction)]
+    page.insert_text(line.origin, new_text, fontname=fontname, fontsize=line.size, color=line.color,
+                     rotate=rotate)
+    return used
 
 
 def save_pdf(doc: fitz.Document, path: str | os.PathLike) -> None:

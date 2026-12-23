@@ -449,6 +449,40 @@ class _FieldCombo(QComboBox):
             QTimer.singleShot(0, lambda: self._view.close_editor(True, editor=self))
 
 
+class _LineTextEdit(QLineEdit):
+    """Eingabefeld zum Ändern einer vorhandenen Textzeile: Enter übernimmt, Esc verwirft."""
+
+    def __init__(self, view: "PdfView"):
+        super().__init__()
+        self._view = view
+        self.textChanged.connect(self._grow)
+        self.min_width = 0
+
+    def _grow(self, _text=None) -> None:
+        proxy = self._view._line_proxy
+        if proxy is None or proxy.widget() is not self:
+            return
+        w = max(self.min_width, self.fontMetrics().horizontalAdvance(self.text()) + 24)
+        g = proxy.geometry()
+        if abs(g.width() - w) > 0.5:
+            g.setWidth(w)
+            proxy.setGeometry(g)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._view.close_line_editor(True)
+            return
+        if event.key() == Qt.Key.Key_Escape:
+            self._view.close_line_editor(False)
+            return
+        super().keyPressEvent(event)
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        if event.reason() != Qt.FocusReason.PopupFocusReason:
+            self._view.close_line_editor(True, editor=self)
+
+
 class PdfView(QGraphicsView):
     currentPageChanged = Signal(int)
     zoomChanged = Signal(float)
@@ -459,6 +493,8 @@ class PdfView(QGraphicsView):
     overlaysChanged = Signal(int)  # Anzahl noch nicht fest eingefügter Elemente
     finishRequested = Signal()  # Enter: alles fest übernehmen
     selectionChanged = Signal(bool)  # Text markiert ja/nein
+    editTextModeChanged = Signal(bool)  # "Text bearbeiten" an/aus
+    textLineEdited = Signal(object, str)  # core.TextLine, neuer Text
 
     TOOLS = ("text", *core.SYMBOLS, "signature")
 
@@ -466,6 +502,7 @@ class PdfView(QGraphicsView):
         super().__init__(parent)
         self.setScene(QGraphicsScene(self))
         self.setBackgroundBrush(QColor("#5f6368"))
+        self.page_border = QColor("#3c4043")
         self.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         self.setDragMode(QGraphicsView.DragMode.NoDrag)
         self.setRenderHints(QPainter.RenderHint.SmoothPixmapTransform | QPainter.RenderHint.Antialiasing)
@@ -511,6 +548,13 @@ class PdfView(QGraphicsView):
         self._ibeam = False
         self.viewport().setMouseTracking(True)
 
+        # Vorhandenen Text ändern: Zeile anklicken, im Eingabefeld ändern
+        self.edit_text_mode = False
+        self._line_cache: dict[int, list[core.TextLine]] = {}
+        self._line_hover: QGraphicsRectItem | None = None
+        self._line_proxy: QGraphicsProxyWidget | None = None
+        self._line_target: core.TextLine | None = None
+
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
         self._render_timer.setInterval(30)
@@ -522,6 +566,10 @@ class PdfView(QGraphicsView):
     def set_document(self, doc: fitz.Document | None, keep_position: bool = False) -> None:
         page = self._current if keep_position else 0
         self.close_editor(False)
+        self.close_line_editor(False)
+        self._line_cache.clear()
+        if doc is None:
+            self.set_edit_text_mode(False)
         self.clear_overlays()
         self._set_selection(None, None, redraw=False)
         self.doc = doc
@@ -534,6 +582,11 @@ class PdfView(QGraphicsView):
         """Seiten neu zeichnen (nach Änderungen am Dokument)."""
         if self.doc is None:
             return
+        if pages is None:
+            self._line_cache.clear()
+        else:
+            for i in pages:
+                self._line_cache.pop(i, None)
         if pages is None or len(self._pix_items) != self.doc.page_count:
             pos = self.verticalScrollBar().value()
             self._layout()
@@ -545,6 +598,8 @@ class PdfView(QGraphicsView):
 
     def _layout(self) -> None:
         self.close_editor(True)
+        self.close_line_editor(True, deferred=True)
+        self._line_hover = None
         self._remove_ghost()
         ov_states = [self._scene_rect_to_page(it.sceneBoundingRect()) for it in self.overlays]
         scene = self.scene()
@@ -563,7 +618,7 @@ class PdfView(QGraphicsView):
         max_w = 0.0
         for page in self.doc:
             w, h = page.rect.width * self.zoom, page.rect.height * self.zoom
-            bg = scene.addRect(QRectF(-w / 2, y, w, h), QPen(QColor("#3c4043")), QBrush(Qt.GlobalColor.white))
+            bg = scene.addRect(QRectF(-w / 2, y, w, h), QPen(self.page_border), QBrush(Qt.GlobalColor.white))
             pix = QGraphicsPixmapItem(bg)
             pix.setPos(-w / 2, y)
             pix.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
@@ -583,6 +638,13 @@ class PdfView(QGraphicsView):
         self._draw_search()
         self._draw_selection()
         self._render_timer.start()
+
+    def set_colors(self, canvas: QColor, page_border: QColor) -> None:
+        """Farben hinter und um die Seiten (für helles und dunkles Design)."""
+        self.setBackgroundBrush(canvas)
+        self.page_border = QColor(page_border)
+        for bg in self._bg_items:
+            bg.setPen(QPen(self.page_border))
 
     def page_scene_rect(self, index: int) -> QRectF:
         return self._bg_items[index].rect()
@@ -875,6 +937,8 @@ class PdfView(QGraphicsView):
             raise ValueError(tool)
         if tool == self.tool:
             return
+        if tool is not None:
+            self.set_edit_text_mode(False)
         self.tool = tool
         self._remove_ghost()
         self._ibeam = False
@@ -992,7 +1056,9 @@ class PdfView(QGraphicsView):
         super().leaveEvent(event)
 
     def mouseMoveEvent(self, event):
-        if self.tool:
+        if self.edit_text_mode:
+            self._update_line_hover(event.position().toPoint())
+        elif self.tool:
             self._update_ghost(self.mapToScene(event.position().toPoint()))
         elif self._selecting:
             vp = event.position().toPoint()
@@ -1283,6 +1349,8 @@ class PdfView(QGraphicsView):
 
     def _update_text_cursor(self, view_pos) -> None:
         over_text = False
+        if self.edit_text_mode:
+            return
         if self.tool is None and self.doc is not None and not self._blocks_selection(self.itemAt(view_pos)):
             sp = self.mapToScene(view_pos)
             page = self.page_at(sp)
@@ -1301,7 +1369,8 @@ class PdfView(QGraphicsView):
             sb.setValue(sb.value() + 30)
 
     def contextMenuEvent(self, event):
-        if self.tool is None and self.doc is not None and not self._blocks_selection(self.itemAt(event.pos())):
+        if (self.tool is None and not self.edit_text_mode and self.doc is not None
+                and not self._blocks_selection(self.itemAt(event.pos()))):
             from PySide6.QtWidgets import QMenu
             m = QMenu(self)
             a_copy = m.addAction("Kopieren")
@@ -1316,10 +1385,140 @@ class PdfView(QGraphicsView):
             return
         super().contextMenuEvent(event)
 
+    # ------------------------------------------------------------------ Vorhandenen Text ändern
+    LINE_HOVER_COLOR = QColor(26, 115, 232)
+
+    def set_edit_text_mode(self, on: bool) -> None:
+        """„Text bearbeiten“: Zeilen werden beim Überfahren umrahmt, ein Klick öffnet das Eingabefeld."""
+        on = bool(on) and self.doc is not None
+        if on == self.edit_text_mode:
+            return
+        if on:
+            self.set_tool(None)
+            self.close_editor(True)
+            self.clear_selection()
+        else:
+            self.close_line_editor(True)
+            self._clear_line_hover()
+        self.edit_text_mode = on
+        self._ibeam = False
+        self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+        self.editTextModeChanged.emit(on)
+
+    def text_lines(self, index: int) -> list[core.TextLine]:
+        lines = self._line_cache.get(index)
+        if lines is None:
+            lines = core.text_lines(self.doc[index])
+            self._line_cache[index] = lines
+        return lines
+
+    def line_at(self, scene_pos: QPointF) -> core.TextLine | None:
+        if self.doc is None:
+            return None
+        page = self.page_at(scene_pos)
+        if page is None:
+            return None
+        return core.text_line_at(self.text_lines(page), self._page_point(scene_pos, page))
+
+    def _line_scene_rect(self, line: core.TextLine) -> QRectF:
+        tl = self.page_scene_rect(line.page).topLeft()
+        r, z = line.rect, self.zoom
+        return QRectF(tl.x() + r.x0 * z, tl.y() + r.y0 * z, r.width * z, r.height * z)
+
+    def _clear_line_hover(self) -> None:
+        if self._line_hover is not None and self._line_hover.scene() is not None:
+            self.scene().removeItem(self._line_hover)
+        self._line_hover = None
+
+    def _update_line_hover(self, view_pos) -> None:
+        line = None
+        if self.doc is not None and not self._is_own_item(self.itemAt(view_pos)):
+            line = self.line_at(self.mapToScene(view_pos))
+        if line is None:
+            self._clear_line_hover()
+            self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+            return
+        rect = self._line_scene_rect(line).adjusted(-2, -1, 2, 1)
+        if self._line_hover is None:
+            it = QGraphicsRectItem()
+            pen = QPen(self.LINE_HOVER_COLOR, 1.2, Qt.PenStyle.DashLine)
+            pen.setCosmetic(True)
+            it.setPen(pen)
+            fill = QColor(self.LINE_HOVER_COLOR)
+            fill.setAlpha(28)
+            it.setBrush(QBrush(fill))
+            it.setZValue(45)
+            it.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+            self.scene().addItem(it)
+            self._line_hover = it
+        self._line_hover.setRect(rect)
+        self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+
+    @staticmethod
+    def _line_font(line: core.TextLine, pixel_size: float) -> QFont:
+        family = "Courier New" if line.mono else "Times New Roman" if line.serif else "Arial"
+        font = QFont(family)
+        font.setStyleHint(QFont.StyleHint.Monospace if line.mono else
+                          QFont.StyleHint.Serif if line.serif else QFont.StyleHint.SansSerif)
+        font.setBold(line.bold)
+        font.setItalic(line.italic)
+        font.setPixelSize(max(6, round(pixel_size)))
+        return font
+
+    def open_line_editor(self, line: core.TextLine) -> QLineEdit:
+        """Eingabefeld über einer Textzeile öffnen, vorbelegt mit ihrem Text."""
+        self.close_line_editor(True)
+        self._clear_line_hover()
+        rect = self._line_scene_rect(line)
+        w = _LineTextEdit(self)
+        w.setFont(self._line_font(line, line.size * self.zoom))
+        w.setText(line.text)
+        color = QColor.fromRgbF(*line.color)
+        if color.lightness() > 190:  # helle Schrift wäre auf dem weißen Eingabefeld unsichtbar
+            color = QColor("#000000")
+        w.setStyleSheet(EDITOR_STYLE.replace("color: #000000", f"color: {color.name()}"))
+        w.setMinimumSize(0, 0)
+        w.min_width = max(rect.width(), rect.height()) + 12
+        height = max(rect.height(), line.size * self.zoom * 1.35) + 6
+        proxy = self.scene().addWidget(w)
+        proxy.setZValue(200)
+        proxy.setMinimumSize(0, 0)
+        proxy.setGeometry(QRectF(rect.x() - 4, rect.center().y() - height / 2 if rect.width() >= rect.height()
+                                 else rect.y() - 3, w.min_width, height))
+        self._line_proxy = proxy
+        self._line_target = line
+        w._grow()
+        w.selectAll()
+        self.ensureVisible(proxy.geometry(), 40, 40)
+        self.setFocus()
+        proxy.setFocus()
+        w.setFocus()
+        return w
+
+    def line_editor(self) -> QLineEdit | None:
+        return self._line_proxy.widget() if self._line_proxy is not None else None
+
+    def close_line_editor(self, commit: bool, editor=None, deferred: bool = False) -> None:
+        """Eingabefeld schließen; mit `commit` wird eine Änderung als textLineEdited gemeldet."""
+        proxy = self._line_proxy
+        if proxy is None or (editor is not None and proxy.widget() is not editor):
+            return
+        line, text = self._line_target, proxy.widget().text()
+        self._line_proxy = None
+        self._line_target = None
+        proxy.hide()
+        QTimer.singleShot(0, lambda: self._dispose_proxy(proxy))
+        self.setFocus()
+        if commit and line is not None and text != line.text:
+            if deferred:
+                QTimer.singleShot(0, lambda: self.textLineEdited.emit(line, text))
+            else:
+                self.textLineEdited.emit(line, text)
+
     # ------------------------------------------------------------------ Maus & Tastatur
     def _is_own_item(self, item: QGraphicsItem | None) -> bool:
         while item is not None:
-            if item in self.overlays or item is self._editor_proxy:
+            if item in self.overlays or item is self._editor_proxy or item is self._line_proxy:
                 return True
             item = item.parentItem()
         return False
@@ -1327,6 +1526,14 @@ class PdfView(QGraphicsView):
     def mousePressEvent(self, event):
         if self._ghost is not None:
             self._ghost.hide()
+        if (event.button() == Qt.MouseButton.LeftButton and self.edit_text_mode and self.doc is not None
+                and not self._is_own_item(self.itemAt(event.position().toPoint()))):
+            self.close_line_editor(True)
+            line = self.line_at(self.mapToScene(event.position().toPoint()))
+            if line is not None:
+                self.open_line_editor(line)
+            event.accept()
+            return
         if (event.button() == Qt.MouseButton.LeftButton and self.tool and self.doc is not None
                 and not self._is_own_item(self.itemAt(event.position().toPoint()))):
             sp = self.mapToScene(event.position().toPoint())
@@ -1365,6 +1572,9 @@ class PdfView(QGraphicsView):
         super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event):
+        if self.edit_text_mode and not self._is_own_item(self.itemAt(event.position().toPoint())):
+            event.accept()
+            return
         if (event.button() == Qt.MouseButton.LeftButton and self.tool is None and self.doc is not None
                 and not self._blocks_selection(self.itemAt(event.position().toPoint()))):
             self.select_word_at(self.mapToScene(event.position().toPoint()))
@@ -1390,7 +1600,7 @@ class PdfView(QGraphicsView):
         # Während getippt wird, gehören Tasten wie Entf, Strg+Z, Strg+C dem Eingabefeld –
         # nicht den gleichnamigen Menü-Kürzeln (Seite löschen, Rückgängig …).
         if event.type() == QEvent.Type.ShortcutOverride and (
-                self.editing_text() or self._editor_proxy is not None):
+                self.editing_text() or self._editor_proxy is not None or self._line_proxy is not None):
             mods = event.modifiers() & ~Qt.KeyboardModifier.ShiftModifier & ~Qt.KeyboardModifier.KeypadModifier
             if mods == Qt.KeyboardModifier.NoModifier or (
                     mods == Qt.KeyboardModifier.ControlModifier and event.key() in self._EDIT_CTRL_KEYS):
@@ -1400,7 +1610,9 @@ class PdfView(QGraphicsView):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape and not self.editing_text():
-            if self.tool:
+            if self.edit_text_mode:
+                self.set_edit_text_mode(False)
+            elif self.tool:
                 self.set_tool(None)
             else:
                 self.scene().clearSelection()

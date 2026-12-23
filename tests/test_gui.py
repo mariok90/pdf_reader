@@ -11,6 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from pdfreader import app as appmod
+from pdfreader import core
 from tests.test_core import make_pdf, make_png
 
 
@@ -578,3 +579,104 @@ def test_selection_cleared_after_edit(win, qapp, tmp_path):
     assert win.view.has_selection()
     win._delete([0])
     assert not win.view.has_selection()
+def test_edit_existing_text(win, qapp, tmp_path):
+    from tests.test_core import make_text_doc
+    path = tmp_path / "rechnung.pdf"
+    make_text_doc().save(path)
+    assert win.open_path(str(path))
+    pump(qapp)
+    view = win.view
+    view.set_zoom(1.0)
+    view.go_to_page(0)
+    pump(qapp)
+
+    win.a_edit_text.trigger()
+    assert view.edit_text_mode and win.a_edit_text.isChecked()
+    # Überfahren umrahmt die Zeile
+    QTest.mouseMove(view.viewport(), _vp(view, 0, 100, 113))
+    pump(qapp)
+    assert view._line_hover is not None and view._line_hover.isVisible()
+    # Klick öffnet das Eingabefeld mit dem Text der Zeile
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     _vp(view, 0, 100, 113))
+    pump(qapp)
+    ed = view.line_editor()
+    assert ed is not None and ed.text() == "Betrag: 99,00 Euro" and ed.font().bold()
+    # Esc verwirft
+    QTest.keyClick(ed, Qt.Key.Key_Escape)
+    pump(qapp)
+    assert view.line_editor() is None and not win.dirty and view.edit_text_mode
+
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     _vp(view, 0, 100, 113))
+    pump(qapp)
+    ed = view.line_editor()
+    ed.setText("Betrag: 120,00 €")
+    QTest.keyClick(ed, Qt.Key.Key_Return)
+    pump(qapp)
+    texts = [ln.text for ln in core.text_lines(win.doc[0])]
+    assert "Betrag: 120,00 €" in texts and "Betrag: 99,00 Euro" not in texts
+    assert win.dirty and win.a_undo.isEnabled() and view.edit_text_mode
+
+    # Strg+Z holt den alten Text zurück
+    win.undo()
+    texts = [ln.text for ln in core.text_lines(win.doc[0])]
+    assert "Betrag: 99,00 Euro" in texts
+
+    # Ein Werkzeug beendet den Modus, Esc ebenso
+    win.toggle_tool("check")
+    assert not view.edit_text_mode and not win.a_edit_text.isChecked()
+    win.toggle_tool("check")
+    win.a_edit_text.trigger()
+    QTest.keyClick(view, Qt.Key.Key_Escape)
+    assert not view.edit_text_mode
+
+
+def test_edit_text_commits_on_click_elsewhere_and_save(win, qapp, tmp_path):
+    from tests.test_core import make_text_doc
+    path = tmp_path / "rechnung.pdf"
+    make_text_doc().save(path)
+    assert win.open_path(str(path))
+    pump(qapp)
+    view = win.view
+    view.set_zoom(1.0)
+    view.go_to_page(0)
+    pump(qapp)
+    win.a_edit_text.trigger()
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     _vp(view, 0, 90, 96))
+    pump(qapp)
+    ed = view.line_editor()
+    assert ed.text() == "Rechnung Nr. 12345"
+    ed.setText("Rechnung Nr. 777")
+    # Klick in die nächste Zeile übernimmt die erste und öffnet die zweite
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     _vp(view, 0, 90, 136))
+    pump(qapp)
+    assert view.line_editor() is not None and view.line_editor().text() == "Nächste Zeile bleibt"
+    view.close_line_editor(False)
+    assert win.save()
+    saved = fitz.open(path)
+    assert "Rechnung Nr. 777" in [ln.text for ln in core.text_lines(saved[0])]
+    saved.close()
+
+
+def test_ribbon_and_theme(win, qapp):
+    from pdfreader import theme
+    # Reiter statt Werkzeugleiste; alle wichtigen Aktionen sind über die Reiter erreichbar
+    tabs = [win.ribbon.tabs.tabText(i).replace("&&", "&") for i in range(win.ribbon.tabs.count())]
+    assert tabs == ["Datei", "Start", "Seiten", "Ausfüllen & Unterschreiben", "Ansicht"]
+    on_ribbon = {b.defaultAction() for b in win.ribbon.all_buttons()}
+    for a in (win.a_open, win.a_save, win.a_copy, win.a_select_all, win.a_merge, win.a_extract, win.a_split, win.a_sign,
+              win.a_fill_done, win.a_zoom_in, win.a_theme, *win.tool_actions.values()):
+        assert a in on_ribbon and not a.icon().isNull()
+    # Tastenkürzel funktionieren auch bei ausgeblendeter Menüleiste
+    assert win.a_open in win.actions()
+
+    win.set_theme_mode("dark")
+    assert win.theme is theme.DARK and qapp.palette().window().color().name() == theme.DARK.window
+    assert win.view.backgroundBrush().color().name() == theme.DARK.canvas
+    win.set_theme_mode("light")
+    assert win.theme is theme.LIGHT and qapp.palette().text().color().name() == theme.LIGHT.text
+    win.set_theme_mode("system")
+    assert win.theme in (theme.LIGHT, theme.DARK) and win.theme_actions["system"].isChecked()

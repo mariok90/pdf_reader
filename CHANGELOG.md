@@ -10,6 +10,33 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
+## [1.14.0] - 2026-12-23
+
+### Neu
+- **Vorhandenen Text ändern**: *Start* → *Text* → **Ändern** (oder Strg+Umschalt+E) einschalten, dann auf eine
+  Textzeile im PDF klicken. Die Zeile wird beim Überfahren blau umrahmt, ein Klick öffnet sie zum Bearbeiten.
+  **Enter** übernimmt, **Esc** verwirft, ein Klick in eine andere Zeile übernimmt und bearbeitet die nächste.
+  Der neue Text steht an derselben Stelle in derselben Größe und Farbe, Hintergründe und Grafiken bleiben.
+  Als Schrift nimmt der PDF-Reader die eingebettete Originalschrift, sonst die gleichnamige installierte Schrift
+  (z. B. Arial, Calibri), sonst eine ähnliche (fett/kursiv, mit oder ohne Serifen). Jede Änderung lässt sich mit
+  Strg+Z rückgängig machen. Ist die Zeile leer, wird ihr Text entfernt.
+- Grenzen: Bearbeitet wird Zeile für Zeile, längerer Text fließt nicht in die nächste Zeile um. Gemischte
+  Formatierung in einer Zeile (z. B. ein fettes Wort) bekommt einheitlich den Stil des größten Teils.
+  Schräger Text und Text in Bildern (Scans) lässt sich nicht ändern.
+
+## [1.8.0] - 2026-12-23
+
+### Neu
+- **Neue Oberfläche mit Reitern**: *Datei*, *Start*, *Seiten*, *Ausfüllen & Unterschreiben* und *Ansicht*, darunter
+  gruppierte Werkzeuge mit Symbolen. Speichern, Rückgängig und Design sind oben rechts immer erreichbar.
+- **Helles und dunkles Design**: richtet sich standardmäßig nach der System-Einstellung (auch beim Umschalten
+  im laufenden Betrieb) und lässt sich fest auf *Hell* oder *Dunkel* stellen.
+
+### Geändert
+- Die Menüleiste ist unter Windows ausgeblendet, alle Befehle und Tastenkürzel gibt es weiter über die Reiter.
+  Auf dem Mac bleibt die Menüleiste oben am Bildschirm.
+- Seitenvorschauen werden beim Auswählen nicht mehr bläulich eingefärbt.
+
 ## [1.7.0] - 2026-12-22
 
 ### Neu
