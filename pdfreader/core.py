@@ -700,16 +700,111 @@ def search_text(doc: fitz.Document, query: str, cache: dict[int, PageText] | Non
 
 def save_pdf(doc: fitz.Document, path: str | os.PathLike) -> None:
     """Speichert sicher: erst in eine temporäre Datei, dann ersetzen."""
+    _replace_safely(path, lambda tmp: doc.save(tmp, garbage=3, deflate=True))
+
+
+def save_bytes(data: bytes, path: str | os.PathLike) -> None:
+    """Fertige PDF-Bytes sicher speichern (wie save_pdf)."""
+    _replace_safely(path, lambda tmp: Path(tmp).write_bytes(data))
+
+
+def _replace_safely(path: str | os.PathLike, write) -> None:
     path = Path(path)
     fd, tmp = tempfile.mkstemp(suffix=".pdf", dir=str(path.parent))
     os.close(fd)
     try:
-        doc.save(tmp, garbage=3, deflate=True)
+        write(tmp)
         os.replace(tmp, path)
     except Exception:
         if os.path.exists(tmp):
             os.remove(tmp)
         raise
+
+
+# ---------------------------------------------------------------------------- Verkleinern
+@dataclass(frozen=True)
+class CompressLevel:
+    key: str
+    label: str
+    description: str
+    dpi: int | None      # Bilder darüber werden auf diese Auflösung verkleinert; None = Bilder unverändert
+    quality: int = 0     # JPEG-Qualität beim Neukodieren
+
+
+COMPRESS_LEVELS: tuple[CompressLevel, ...] = (
+    CompressLevel("lossless", "Verlustfrei",
+                  "Räumt die Datei nur auf und packt sie dichter. Bilder und Schriften bleiben unverändert.",
+                  None),
+    CompressLevel("balanced", "Ausgewogen (empfohlen)",
+                  "Bilder auf 150 dpi, gute JPEG-Qualität. Zum Mailen und Hochladen, Ausdrucke bleiben ordentlich.",
+                  150, 75),
+    CompressLevel("strong", "Stark",
+                  "Bilder auf 96 dpi, sichtbar geringere Qualität. Für die kleinste Datei, zum Lesen am Bildschirm.",
+                  96, 50),
+)
+
+
+def compress_level(key: str) -> CompressLevel:
+    for lvl in COMPRESS_LEVELS:
+        if lvl.key == key:
+            return lvl
+    raise KeyError(key)
+
+
+def pdf_size(doc: fitz.Document) -> int:
+    """Größe, die normales Speichern ergeben würde (in Byte)."""
+    return len(doc.tobytes(garbage=3, deflate=True))
+
+
+def compress_pdf(doc: fitz.Document, level: CompressLevel | str = "balanced") -> bytes:
+    """Liefert eine verkleinerte Kopie als PDF-Bytes; *doc* selbst bleibt unverändert."""
+    if isinstance(level, str):
+        level = compress_level(level)
+    work = restore(snapshot(doc))
+    try:
+        if level.dpi is not None:
+            work.rewrite_images(options=_image_options(level))
+            if not work.is_form_pdf:
+                # Nur benutzte Zeichen der Schriften behalten. Bei Formularen nicht: dort braucht
+                # späteres Ausfüllen den ganzen Zeichensatz.
+                try:
+                    work.subset_fonts()
+                except Exception:  # noqa: BLE001 - manche Schriften lassen sich nicht reduzieren
+                    pass
+        return work.tobytes(garbage=4, deflate=True, deflate_images=True, deflate_fonts=True,
+                            use_objstms=1, clean=True)
+    finally:
+        work.close()
+
+
+def _image_options(level: CompressLevel):
+    """Optionen für MuPDFs Bild-Neukodierung: Farb- und Graustufenbilder über der Schwelle bikubisch auf
+    die Zielauflösung bringen (die Voreinstellung halbiert nur in Zweierschritten) und als JPEG speichern.
+    Schwarzweiß-Scans (bitonal) bleiben, wie sie sind: als JPEG würden sie meist größer."""
+    from pymupdf import mupdf
+
+    opts = mupdf.PdfImageRewriterOptions()
+    for kind in ("color_lossless", "color_lossy", "gray_lossless", "gray_lossy"):
+        setattr(opts, f"{kind}_image_recompress_method", mupdf.FZ_RECOMPRESS_JPEG)
+        setattr(opts, f"{kind}_image_recompress_quality", str(level.quality))
+        setattr(opts, f"{kind}_image_subsample_method", mupdf.FZ_SUBSAMPLE_BICUBIC)
+        setattr(opts, f"{kind}_image_subsample_to", level.dpi)
+        # Etwas Luft über dem Ziel, damit Bilder knapp darüber nicht unnötig neu berechnet werden
+        setattr(opts, f"{kind}_image_subsample_threshold", level.dpi + level.dpi // 4)
+    if hasattr(mupdf, "FZ_RECOMPRESS_WHEN_SMALLER"):  # ab PyMuPDF 1.26: nur ersetzen, wenn es kleiner wird
+        opts.recompress_when = mupdf.FZ_RECOMPRESS_WHEN_SMALLER
+    return opts
+
+
+def format_size(n: int) -> str:
+    """Dateigröße lesbar und auf Deutsch, z. B. "1,4 MB"."""
+    if n < 1024:
+        return f"{n} Byte"
+    for unit in ("KB", "MB", "GB"):
+        n /= 1024
+        if n < 1024 or unit == "GB":
+            return f"{n:.1f} {unit}".replace(".", ",") if n < 100 else f"{n:.0f} {unit}"
+    raise AssertionError
 
 
 def snapshot(doc: fitz.Document) -> bytes:

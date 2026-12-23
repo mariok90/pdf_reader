@@ -378,3 +378,78 @@ def test_line_rects_one_per_line():
     _doc, pt = _two_lines()
     rects = core.line_rects(pt, pt.text.index("eins"), pt.text.index("hier") + 4)
     assert len(rects) == 2 and rects[0].y1 < rects[1].y1
+
+
+# ---------------------------------------------------------------------------- Verkleinern
+def make_photo_pdf(path, n=2, px=(2000, 2800)):
+    """PDF mit großen Fotos (ca. 240 dpi auf A4), die sich verlustfrei kaum packen lassen."""
+    import random
+    rnd = random.Random(1)
+    doc = fitz.open()
+    for i in range(n):
+        p = doc.new_page()
+        small = (px[0] // 5, px[1] // 5)
+        im = Image.frombytes("RGB", small, rnd.randbytes(small[0] * small[1] * 3)).resize(px, Image.BICUBIC)
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        p.insert_image(p.rect, stream=buf.getvalue())
+        p.insert_text((72, 72), f"Foto {i + 1}", fontsize=20)
+    doc.save(path)
+    return path
+
+
+def test_compress_levels_shrink_images_and_keep_content(tmp_path):
+    src = make_photo_pdf(tmp_path / "fotos.pdf")
+    doc = core.open_pdf(src)
+    original = core.pdf_size(doc)
+    sizes = {}
+    for lvl in core.COMPRESS_LEVELS:
+        data = core.compress_pdf(doc, lvl)
+        out = fitz.open("pdf", data)
+        assert page_texts(out) == ["Foto 1", "Foto 2"]
+        sizes[lvl.key] = len(data)
+        if lvl.dpi:
+            # Bild hat höchstens die Zielauflösung (A4-Breite = 8,27 Zoll)
+            w = out[0].get_images(full=True)[0][2]
+            assert w <= lvl.dpi * 8.27 + 2
+        out.close()
+    assert sizes["strong"] < sizes["balanced"] < original / 3
+    assert sizes["lossless"] <= original * 1.01
+    # Das offene Dokument bleibt unverändert
+    assert doc[0].get_images(full=True)[0][2] == 2000
+
+
+def test_compress_keeps_small_images_and_form_fields(tmp_path):
+    doc = fitz.open()
+    p = doc.new_page()
+    w = fitz.Widget()
+    w.field_type = fitz.PDF_WIDGET_TYPE_TEXT
+    w.field_name = "name"
+    w.rect = fitz.Rect(72, 100, 300, 120)
+    p.add_widget(w)
+    buf = io.BytesIO()
+    Image.new("RGB", (100, 100), (200, 30, 30)).save(buf, "PNG")
+    p.insert_image(fitz.Rect(72, 200, 172, 300), stream=buf.getvalue())  # 72 dpi, bleibt
+    out = fitz.open("pdf", core.compress_pdf(doc, "strong"))
+    assert out.is_form_pdf and [f.field_name for f in out[0].widgets()] == ["name"]
+    assert out[0].get_images(full=True)[0][2] == 100
+
+
+def test_compress_unknown_level():
+    with pytest.raises(KeyError):
+        core.compress_level("riesig")
+
+
+def test_format_size():
+    assert core.format_size(500) == "500 Byte"
+    assert core.format_size(2048) == "2,0 KB"
+    assert core.format_size(int(1.4 * 1024 * 1024)) == "1,4 MB"
+    assert core.format_size(300 * 1024 * 1024) == "300 MB"
+
+
+def test_save_bytes(tmp_path):
+    target = tmp_path / "a.pdf"
+    target.write_bytes(b"alt")
+    core.save_bytes(b"%PDF-neu", target)
+    assert target.read_bytes() == b"%PDF-neu"
+    assert [p.name for p in tmp_path.iterdir()] == ["a.pdf"]

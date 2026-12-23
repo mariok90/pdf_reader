@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pymupdf as fitz
 from PySide6.QtCore import QEvent, QSettings, QSize, QStandardPaths, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QColor, QGuiApplication, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -29,15 +29,15 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStyledItemDelegate,
     QStyleOptionViewItem,
-    QToolBar,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from . import __version__, core, winintegration
+from . import __version__, core, icons, theme, winintegration
 from .dialogs import (
     OPEN_FILTER,
+    CompressDialog,
     MergeDialog,
     PageRangeDialog,
     SignatureManagerDialog,
@@ -45,6 +45,7 @@ from .dialogs import (
     draw_new_signature,
     signature_icon,
 )
+from .ribbon import Ribbon
 from .searchbar import SearchBar
 from .updater import Updater
 from .viewer import PdfView, render_page
@@ -53,8 +54,8 @@ APP_NAME = "PDF-Reader"
 THUMB_WIDTH = 110
 UNDO_LIMIT = 25
 FILL_COLORS = [("Schwarz", "#000000"), ("Blau", "#0b3d91"), ("Rot", "#c5221f")]
-TOOL_LABELS = {"text": "T  Text", "check": "✓  Haken", "cross": "✗  Kreuz", "dot": "●  Punkt",
-               "circle": "◯  Kreis", "signature": "✍  Unterschrift"}
+TOOL_LABELS = {"text": "Text", "check": "Haken", "cross": "Kreuz", "dot": "Punkt",
+               "circle": "Kreis", "signature": "Unterschrift"}
 
 
 def signature_folder() -> Path:
@@ -120,6 +121,7 @@ class MainWindow(QMainWindow):
         self.view.finishRequested.connect(self.finish_fill)
 
         self.thumbs = ThumbList(self)
+        self.thumbs.setObjectName("thumbs")
         self.thumbs.itemClicked.connect(lambda it: self.view.go_to_page(self.thumbs.row(it)))
         self.thumbs.customContextMenuRequested.connect(self._thumb_menu)
         self.thumbs.model().rowsMoved.connect(lambda *a: QTimer.singleShot(0, self._apply_thumb_order))
@@ -147,9 +149,23 @@ class MainWindow(QMainWindow):
         splitter.addWidget(right)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([THUMB_WIDTH + 70, 900])
-        self.setCentralWidget(splitter)
+        central = QWidget()
+        cl = QVBoxLayout(central)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        cl.addWidget(self.ribbon)
+        cl.addWidget(splitter, 1)
+        self.setCentralWidget(central)
 
         self._build_status()
+        self.theme_mode = str(self.settings.value("theme", "system"))
+        if self.theme_mode not in theme.MODES:
+            self.theme_mode = "system"
+        self.theme_actions[self.theme_mode].setChecked(True)
+        self.apply_theme()
+        hints = QGuiApplication.styleHints()
+        if hasattr(hints, "colorSchemeChanged"):  # Systemwechsel hell/dunkel live übernehmen
+            hints.colorSchemeChanged.connect(lambda *_: self.theme_mode == "system" and self.apply_theme())
         self._update_ui()
 
         geo = self.settings.value("geometry")
@@ -187,6 +203,8 @@ class MainWindow(QMainWindow):
         self.a_delete_range = A("Seiten löschen (Bereich) …", self.delete_range)
         self.a_extract = A("Seiten als neue PDF speichern …", self.extract_dialog, "Ctrl+E",
                            "Ausgewählte Seiten in eine eigene PDF speichern")
+        self.a_compress = A("PDF verkleinern …", self.compress_dialog, None,
+                            "Eine kleinere Kopie der PDF speichern, z. B. zum Mailen")
         self.a_split = A("In Einzelseiten aufteilen …", self.split_dialog, None,
                          "Jede Seite als eigene PDF in einen Ordner speichern")
         self.a_rot_l = A("Nach links drehen", lambda: self.rotate_selected(-90), "Ctrl+Shift+L")
@@ -257,7 +275,7 @@ class MainWindow(QMainWindow):
 
         mb = self.menuBar()
         m = mb.addMenu("&Datei")
-        m.addActions([self.a_open, self.a_save, self.a_save_as])
+        m.addActions([self.a_open, self.a_save, self.a_save_as, self.a_compress])
         self.recent_menu = m.addMenu("Zuletzt geöffnet")
         self.recent_menu.aboutToShow.connect(self._fill_recent)
         m.addSeparator()
@@ -289,49 +307,224 @@ class MainWindow(QMainWindow):
         self._fill_sig_menu()
 
         m = mb.addMenu("&Ansicht")
+        self.view_menu = m
         m.addActions([self.a_zoom_in, self.a_zoom_out, self.a_100, self.a_fit_w, self.a_fit_p])
         m.addSeparator()
         m.addActions([self.a_first, self.a_prev, self.a_next, self.a_last])
 
         m = mb.addMenu("&Hilfe")
-        m.addAction(self._act("Als Standard-PDF-Programm festlegen …", self._set_as_default))
-        m.addSeparator()
+        self.a_default = self._act("Als Standard-PDF-Programm festlegen …", self._set_as_default)
+        self.a_about = self._act("Über …", self._about)
         self.a_update_check = A("Nach Updates suchen …", self.updater.check_now)
         self.a_update_auto = A("Beim Start automatisch nach Updates suchen", self.updater.set_auto_enabled)
         self.a_update_auto.setCheckable(True)
         self.a_update_auto.setChecked(self.updater.auto_enabled())
+        m.addAction(self.a_default)
+        m.addSeparator()
         m.addActions([self.a_update_check, self.a_update_auto])
         m.addSeparator()
-        m.addAction(self._act("Über …", self._about))
+        m.addAction(self.a_about)
 
-        tb = QToolBar("Werkzeuge", self)
-        tb.setObjectName("main_toolbar")
-        tb.setMovable(False)
-        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        self.addToolBar(tb)
-        tb.addActions([self.a_open, self.a_save])
-        tb.addSeparator()
-        tb.addActions([self.a_merge, self.a_append, self.a_extract, self.a_delete])
-        tb.addSeparator()
-        tb.addActions([self.a_rot_l, self.a_rot_r, self.a_undo])
-        tb.addSeparator()
-        tb.addActions([self.tool_actions["text"], self.tool_actions["check"], self.tool_actions["cross"]])
-        tb.addAction(self.a_sign)
-        sign_btn = tb.widgetForAction(self.a_sign)
-        if isinstance(sign_btn, QToolButton):  # kleiner Pfeil daneben: gespeicherte Unterschrift wählen
-            sign_btn.setMenu(self.sig_menu)
-            sign_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
-        tb.addSeparator()
-        tb.addActions([self.a_zoom_out, self.a_zoom_in, self.a_fit_w])
-        tb.addSeparator()
-        tb.addAction(self.a_find)
+        # Design (hell/dunkel/wie System)
+        self.theme_menu = QMenu("Design", self)
+        group = QActionGroup(self)
+        self.theme_actions: dict[str, QAction] = {}
+        for mode, label in theme.MODES.items():
+            a = QAction(label, self, checkable=True)
+            a.triggered.connect(lambda checked=False, m=mode: self.set_theme_mode(m))
+            group.addAction(a)
+            self.theme_menu.addAction(a)
+            self.theme_actions[mode] = a
+        self.a_theme = QAction("Design", self)
+        self.a_theme.setToolTip("Hell, dunkel oder wie im System eingestellt")
+        self.view_menu.addSeparator()
+        self.view_menu.addMenu(self.theme_menu)
+        self.a_recent = QAction("Zuletzt geöffnet", self)
+        self.a_recent.setMenu(self.recent_menu)
+
+        self._build_ribbon()
+        # Auf Windows/Linux ersetzt die Reiterleiste die Menüleiste; der Mac zeigt seine Menüleiste oben.
+        # Die Tastenkürzel bleiben aktiv, weil das Fenster die Aktionen selbst kennt.
+        if not mb.isNativeMenuBar():
+            mb.hide()
+        for menu in mb.findChildren(QMenu):
+            self.addActions([a for a in menu.actions() if not a.isSeparator() and a.menu() is None])
 
         self._edit_actions = [self.a_save, self.a_save_as, self.a_close, self.a_append, self.a_delete,
-                              self.a_delete_range, self.a_extract, self.a_split, self.a_rot_l,
+                              self.a_delete_range, self.a_extract, self.a_split, self.a_compress, self.a_rot_l,
                               self.a_rot_r, self.a_sign, self.a_zoom_in, self.a_zoom_out, self.a_fit_w,
                               self.a_fit_p, self.a_100, self.a_prev, self.a_next, self.a_first,
                               self.a_last, self.a_next_field, *self.tool_actions.values(), self.a_fill_done,
                               self.a_find, self.a_find_next, self.a_find_prev, self.a_select_all]
+
+    # Symbol je Aktion (Name aus icons.PATHS)
+    def _icon_map(self) -> dict[QAction, str]:
+        t = self.tool_actions
+        return {self.a_open: "folder-open", self.a_save: "save", self.a_save_as: "save-all",
+                self.a_recent: "history", self.a_close: "file-x", self.a_merge: "files",
+                self.a_append: "file-plus", self.a_extract: "file-output", self.a_split: "scissors",
+                self.a_delete: "trash-2", self.a_delete_range: "list-x", self.a_rot_l: "rotate-ccw",
+                self.a_rot_r: "rotate-cw", self.a_undo: "undo-2", t["text"]: "type", t["check"]: "check",
+                t["cross"]: "x", t["dot"]: "dot", t["circle"]: "circle", self.a_sign: "signature",
+                self.a_sign_add: "image-plus", self.a_sign_draw: "pencil-line",
+                self.a_sign_manage: "library", self.a_fill_done: "circle-check-big",
+                self.a_next_field: "text-cursor-input", self.a_highlight: "scan",
+                self.a_zoom_in: "zoom-in", self.a_zoom_out: "zoom-out", self.a_fit_w: "move-horizontal",
+                self.a_fit_p: "fullscreen", self.a_100: "percent", self.a_first: "chevrons-up",
+                self.a_prev: "chevron-up", self.a_next: "chevron-down", self.a_last: "chevrons-down",
+                self.a_theme: "sun-moon", self.a_default: "pin", self.a_about: "info",
+                self.a_find: "search", self.a_find_next: "chevron-down", self.a_find_prev: "chevron-up",
+                self.a_update_check: "refresh-cw", self.a_update_auto: "search-check",
+                self.a_copy: "copy", self.a_select_all: "text-select",
+                self.a_compress: "shrink"}
+
+    def _build_ribbon(self):
+        r = self.ribbon = Ribbon(self)
+        t = self.tool_actions
+        for a, text in ((self.a_open, "Öffnen"), (self.a_save, "Speichern"),
+                        (self.a_save_as, "Speichern unter"), (self.a_close, "Schließen"),
+                        (self.a_split, "Aufteilen"), (self.a_delete_range, "Bereich löschen …"),
+                        (self.a_rot_l, "Links drehen"), (self.a_rot_r, "Rechts drehen"),
+                        (self.a_undo, "Rückgängig"), (self.a_sign, "Unterschrift"),
+                        (self.a_zoom_out, "Verkleinern"), (self.a_zoom_in, "Vergrößern"),
+                        (self.a_fit_w, "Seitenbreite"), (self.a_fit_p, "Ganze Seite"),
+                        (self.a_sign_add, "Aus Bild …"), (self.a_sign_draw, "Zeichnen …"),
+                        (self.a_sign_manage, "Verwalten …"), (self.a_fill_done, "Fertig"),
+                        (self.a_next_field, "Nächstes Feld"), (self.a_highlight, "Felder hervorheben"),
+                        (self.a_default, "Als Standard festlegen"), (self.a_about, "Über"),
+                        (self.a_find, "Suchen"), (self.a_find_next, "Weitersuchen"),
+                        (self.a_find_prev, "Rückwärts suchen"), (self.a_update_check, "Nach Updates suchen"),
+                        (self.a_update_auto, "Automatisch nach Updates suchen"),
+                        (self.a_compress, "PDF verkleinern")):
+            a.setIconText(text)
+
+        tab = r.add_tab("Datei")
+        g = r.add_group(tab, "Dokument")
+        g.big(self.a_open)
+        g.big(self.a_save)
+        g.small(self.a_save_as)
+        g.small(self.a_recent, self.recent_menu, split=False)
+        g.small(self.a_close)
+        g.finish()
+        g = r.add_group(tab, "Optimieren")
+        g.big(self.a_compress)
+
+        g = r.add_group(tab, "Updates")
+        g.big(self.a_update_check)
+        g.small(self.a_update_auto)
+        g.finish()
+        g = r.add_group(tab, "Programm")
+        g.small(self.a_default)
+        g.small(self.a_about)
+        g.finish()
+
+        tab = r.add_tab("Start")
+        g = r.add_group(tab, "Datei")
+        g.big(self.a_open)
+        g.big(self.a_save)
+        g = r.add_group(tab, "Seiten")
+        g.big(self.a_merge)
+        g.big(self.a_append)
+        g.big(self.a_delete)
+        g = r.add_group(tab, "Bearbeiten")
+        g.small(self.a_copy)
+        g.small(self.a_select_all)
+        g.small(self.a_undo)
+        g.small(self.a_rot_l)
+        g.small(self.a_rot_r)
+        g.finish()
+        g = r.add_group(tab, "Ausfüllen")
+        g.big(t["text"])
+        g.big(t["check"])
+        g.big(t["cross"])
+        g.big(self.a_sign, self.sig_menu)
+        g = r.add_group(tab, "Ansicht")
+        g.small(self.a_zoom_in)
+        g.small(self.a_zoom_out)
+        g.small(self.a_fit_w)
+        g.finish()
+        g = r.add_group(tab, "Suchen")
+        g.big(self.a_find)
+
+        tab = r.add_tab("Seiten")
+        g = r.add_group(tab, "Zusammenstellen")
+        g.big(self.a_merge)
+        g.big(self.a_append)
+        g = r.add_group(tab, "Herauslösen")
+        g.big(self.a_extract)
+        g.big(self.a_split)
+        g = r.add_group(tab, "Drehen")
+        g.big(self.a_rot_l)
+        g.big(self.a_rot_r)
+        g = r.add_group(tab, "Löschen")
+        g.big(self.a_delete)
+        g.small(self.a_delete_range)
+        g.finish()
+        g = r.add_group(tab, "Verlauf")
+        g.big(self.a_undo)
+
+        tab = r.add_tab("Ausfüllen && Unterschreiben")
+        g = r.add_group(tab, "Setzen")
+        for tool in ("text", "check", "cross", "dot", "circle"):
+            g.big(t[tool])
+        g = r.add_group(tab, "Unterschrift")
+        g.big(self.a_sign, self.sig_menu)
+        g.small(self.a_sign_add)
+        g.small(self.a_sign_draw)
+        g.small(self.a_sign_manage)
+        g.finish()
+        g = r.add_group(tab, "Formular")
+        g.small(self.a_next_field)
+        g.small(self.a_highlight)
+        g.finish()
+        g = r.add_group(tab, "Abschließen")
+        g.big(self.a_fill_done)
+
+        tab = r.add_tab("Ansicht")
+        g = r.add_group(tab, "Zoom")
+        g.big(self.a_zoom_out)
+        g.big(self.a_zoom_in)
+        g.small(self.a_100)
+        g.small(self.a_fit_w)
+        g.small(self.a_fit_p)
+        g.finish()
+        g = r.add_group(tab, "Suchen")
+        g.big(self.a_find)
+        g.small(self.a_find_next)
+        g.small(self.a_find_prev)
+        g.finish()
+        g = r.add_group(tab, "Blättern")
+        g.small(self.a_first)
+        g.small(self.a_prev)
+        g.small(self.a_next)
+        g.small(self.a_last)
+        g.finish()
+        g = r.add_group(tab, "Darstellung")
+        g.big(self.a_theme, self.theme_menu, split=False)
+
+        r.corner_button(self.a_find)
+        r.corner_button(self.a_save)
+        r.corner_button(self.a_undo)
+        r.corner_button(self.a_theme, self.theme_menu)
+        r.tabs.setCurrentIndex(1)
+
+    # ================================================================== Design
+    def set_theme_mode(self, mode: str) -> None:
+        self.theme_mode = mode
+        self.theme_actions[mode].setChecked(True)
+        self.settings.setValue("theme", mode)
+        self.apply_theme()
+
+    def apply_theme(self) -> None:
+        t = self.theme = theme.resolve(self.theme_mode)
+        app = QApplication.instance()
+        if app is not None:
+            theme.apply(app, t)
+        accent = {self.a_save, self.a_sign, self.a_fill_done}
+        for a, name in self._icon_map().items():
+            a.setIcon(icons.icon(name, t.accent if a in accent else t.icon, t.disabled))
+        self.ribbon.logo.setPixmap(icons.icon("file-text", t.accent).pixmap(QSize(22, 22)))
+        self.view.set_colors(QColor(t.canvas), QColor(t.page_border))
 
     def _build_status(self):
         sb = self.statusBar()
@@ -349,8 +542,7 @@ class MainWindow(QMainWindow):
 
     def _build_fill_bar(self) -> QFrame:
         bar = QFrame(self)
-        bar.setObjectName("fillbar")
-        self._style_fill_bar(bar)
+        bar.setObjectName("fillbar")  # Farben: theme.stylesheet
         outer = QVBoxLayout(bar)
         outer.setContentsMargins(10, 4, 10, 4)
         outer.setSpacing(2)
@@ -360,7 +552,8 @@ class MainWindow(QMainWindow):
         for tool in self.view.TOOLS:
             b = QToolButton(bar)
             b.setDefaultAction(self.tool_actions[tool])
-            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            b.setIconSize(QSize(16, 16))
             lay.addWidget(b)
             self.fill_buttons[tool] = b
         lay.addStretch(1)
@@ -432,25 +625,6 @@ class MainWindow(QMainWindow):
         bar.closed.connect(self.hide_search)
         bar.hide()
         return bar
-
-    @staticmethod
-    def _style_fill_bar(bar: QFrame) -> None:
-        """Hintergrund aus dem System-Farbschema ableiten (leicht in Akzentfarbe getönt),
-        damit die Leiste im hellen wie im dunklen Windows-Modus lesbar bleibt."""
-        pal = bar.palette()
-        base, accent = pal.window().color(), pal.highlight().color()
-
-        def mix(t: float) -> str:
-            return QColor.fromRgbF(base.redF() + (accent.redF() - base.redF()) * t,
-                                   base.greenF() + (accent.greenF() - base.greenF()) * t,
-                                   base.blueF() + (accent.blueF() - base.blueF()) * t).name()
-
-        bar.setStyleSheet(f"#fillbar {{ background: {mix(0.12)}; border-bottom: 1px solid {mix(0.45)}; }}")
-
-    def changeEvent(self, event):
-        super().changeEvent(event)
-        if event.type() == QEvent.Type.PaletteChange and hasattr(self, "fill_bar"):
-            self._style_fill_bar(self.fill_bar)
 
     # ================================================================== Zustand
     def _update_ui(self):
@@ -640,7 +814,10 @@ class MainWindow(QMainWindow):
             return
         page = self.doc[i]
         img = render_page(page, THUMB_WIDTH / page.rect.width)
-        self.thumbs.item(i).setIcon(QIcon(QPixmap.fromImage(img)))
+        pm = QPixmap.fromImage(img)
+        icon = QIcon(pm)
+        icon.addPixmap(pm, QIcon.Mode.Selected)  # Vorschau bei Auswahl nicht einfärben
+        self.thumbs.item(i).setIcon(icon)
 
     def _render_thumb_batch(self):
         for _ in range(4):
@@ -918,6 +1095,74 @@ class MainWindow(QMainWindow):
             return
         self._remember_dir(path)
         self.statusBar().showMessage(f"{len(dlg.indices)} Seite(n) gespeichert: {path}", 6000)
+
+    def compress_dialog(self):
+        if self.doc is None:
+            return
+        self.view.close_editor(True)
+        self.commit_overlays()
+        unchanged_file = self.path is not None and not self.dirty and self.path.exists()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            before = self.path.stat().st_size if unchanged_file else core.pdf_size(self.doc)
+        finally:
+            QApplication.restoreOverrideCursor()
+        dlg = CompressDialog(self, before, self.settings.value("compress_level", "balanced"))
+        if not dlg.exec():
+            return
+        level = dlg.level()
+        self.settings.setValue("compress_level", level.key)
+        self.statusBar().showMessage("PDF wird verkleinert …")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            data = core.compress_pdf(self.doc, level)
+        except Exception as e:  # noqa: BLE001
+            self._error("Verkleinern fehlgeschlagen.", e)
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+            self.statusBar().clearMessage()
+        after = len(data)
+        if after >= before * 0.98:
+            hint = ("" if level.dpi is not None and level is core.COMPRESS_LEVELS[-1]
+                    else " Mit einer stärkeren Stufe klappt es vielleicht.")
+            QMessageBox.information(
+                self, APP_NAME,
+                f"Die PDF lässt sich mit der Stufe „{level.label}“ nicht nennenswert verkleinern "
+                f"({core.format_size(before)} → {core.format_size(after)}).{hint}")
+            return
+        stem = self.path.stem if self.path else "Dokument"
+        start = str(Path(self._last_dir()) / f"{stem}_klein.pdf")
+        path, _ = QFileDialog.getSaveFileName(self, "Verkleinerte PDF speichern", start, "PDF (*.pdf)")
+        if not path:
+            return
+        if not path.lower().endswith(".pdf"):
+            path += ".pdf"
+        path = Path(path)
+        try:
+            core.save_bytes(data, path)
+        except Exception as e:  # noqa: BLE001
+            self._error("Speichern fehlgeschlagen.", e)
+            return
+        self._remember_dir(path)
+        percent = round(100 * (1 - after / before))
+        msg = f"{core.format_size(before)} → {core.format_size(after)} (−{percent} %)"
+        self.statusBar().showMessage(f"Verkleinert gespeichert: {path}  {msg}", 8000)
+        if self.path is not None and path.resolve() == self.path.resolve():
+            # Original überschrieben: die neue Fassung laden, damit Ansicht und Datei übereinstimmen.
+            # Ungespeicherte Änderungen stecken in der verkleinerten Fassung mit drin.
+            self.dirty = False
+            self.open_path(str(path))
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle(APP_NAME)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(f"Die verkleinerte PDF ist gespeichert:\n{path.name}\n\n{msg}")
+        b_open = box.addButton("Öffnen", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Schließen", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is b_open:
+            self.open_path(str(path))
 
     def split_dialog(self):
         if self.doc is None:

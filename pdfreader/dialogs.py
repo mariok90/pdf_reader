@@ -1,4 +1,4 @@
-"""Dialoge: Zusammenführen, Seiten wählen, Unterschriften zeichnen und verwalten."""
+"""Dialoge: Zusammenführen, Seiten wählen, Verkleinern, Unterschriften zeichnen und verwalten."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -7,6 +7,7 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, QSiz
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QButtonGroup,
     QComboBox,
     QCheckBox,
     QDialog,
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QRadioButton,
     QMessageBox,
     QVBoxLayout,
     QWidget,
@@ -191,6 +193,51 @@ class PageRangeDialog(QDialog):
             self.error.setText(str(e))
             return
         self.accept()
+
+
+class CompressDialog(QDialog):
+    """Stufe zum Verkleinern wählen."""
+
+    def __init__(self, parent, current_size: int, level_key: str = "balanced"):
+        super().__init__(parent)
+        self.setWindowTitle("PDF verkleinern")
+        lay = QVBoxLayout(self)
+        intro = QLabel(f"Die PDF ist jetzt <b>{core.format_size(current_size)}</b> groß. Wie stark soll sie "
+                       "verkleinert werden? Die verkleinerte Fassung wird als neue Datei gespeichert, "
+                       "das Original bleibt unverändert.")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        self.group = QButtonGroup(self)
+        self.radios: dict[str, QRadioButton] = {}
+        for lvl in core.COMPRESS_LEVELS:
+            rb = QRadioButton(lvl.label)
+            f = rb.font()
+            f.setBold(True)
+            rb.setFont(f)
+            desc = QLabel(lvl.description)
+            desc.setWordWrap(True)
+            desc.setContentsMargins(24, 0, 0, 6)
+            desc.setEnabled(False)  # gedämpfte Schrift, passt in hellem und dunklem Design
+            self.group.addButton(rb)
+            self.radios[lvl.key] = rb
+            lay.addWidget(rb)
+            lay.addWidget(desc)
+        self.radios.get(level_key, self.radios["balanced"]).setChecked(True)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Verkleinern")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Abbrechen")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+        # Feste Breite, damit die umbrochenen Beschreibungen ihre volle Höhe bekommen
+        self.setFixedWidth(460)
+        self.adjustSize()
+
+    def level(self) -> core.CompressLevel:
+        for key, rb in self.radios.items():
+            if rb.isChecked():
+                return core.compress_level(key)
+        return core.compress_level("balanced")
 
 
 # ====================================================================== Unterschriften
