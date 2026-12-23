@@ -70,7 +70,7 @@ def render_for_print(page: fitz.Page, target_w_px: float, target_h_px: float, ro
 
 
 # ============================================================================ Qt-Teil
-from PySide6.QtCore import QMarginsF, QRectF, Qt  # noqa: E402,F401
+from PySide6.QtCore import QRectF, Qt  # noqa: E402
 from PySide6.QtGui import QImage, QPageLayout, QPainter  # noqa: E402
 from PySide6.QtPrintSupport import (  # noqa: E402
     QAbstractPrintDialog,

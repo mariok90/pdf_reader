@@ -5,6 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pymupdf as fitz
 import pytest
+from PySide6.QtCore import QMarginsF
 from PySide6.QtGui import QPageLayout, QPageSize
 from PySide6.QtWidgets import QApplication
 
@@ -58,7 +59,7 @@ def test_print_pages_to_pdf(qapp, tmp_path):
     printer.setOutputFormat(pr.QPrinter.OutputFormat.PdfFormat)
     printer.setOutputFileName(str(out))
     printer.setPageLayout(QPageLayout(QPageSize(QPageSize.PageSizeId.A4), QPageLayout.Orientation.Portrait,
-                                      pr.QMarginsF(10, 10, 10, 10)))
+                                      QMarginsF(10, 10, 10, 10)))
     assert pr.print_pages(printer, doc, [1, 3]) == 2
     printed = fitz.open(out)
     assert printed.page_count == 2
