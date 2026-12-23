@@ -1,4 +1,5 @@
 import io
+from pathlib import Path
 
 import pymupdf as fitz
 import pytest
@@ -378,3 +379,94 @@ def test_line_rects_one_per_line():
     _doc, pt = _two_lines()
     rects = core.line_rects(pt, pt.text.index("eins"), pt.text.index("hier") + 4)
     assert len(rects) == 2 and rects[0].y1 < rects[1].y1
+
+
+# ---------------------------------------------------------------- Vorhandenen Text ändern
+def make_text_doc(rotation=0):
+    doc = fitz.open()
+    p = doc.new_page()
+    p.draw_rect(fitz.Rect(60, 85, 400, 125), fill=(1, 1, 0.6), color=None)  # farbiger Hintergrund
+    p.insert_text((72, 100), "Rechnung Nr. 12345", fontname="helv", fontsize=12)
+    p.insert_text((72, 118), "Betrag: 99,00 Euro", fontname="tibo", fontsize=14, color=(0.8, 0, 0))
+    p.insert_text((72, 140), "Nächste Zeile bleibt", fontname="helv", fontsize=11)
+    p.insert_text((300, 400), "Senkrecht", fontname="cour", fontsize=10, rotate=90)
+    p.set_rotation(rotation)
+    return fitz.open("pdf", doc.tobytes())
+
+
+@pytest.mark.parametrize("rotation", [0, 90])
+def test_text_lines_style(rotation):
+    doc = make_text_doc(rotation)
+    lines = {ln.text: ln for ln in core.text_lines(doc[0])}
+    assert set(lines) == {"Rechnung Nr. 12345", "Betrag: 99,00 Euro", "Nächste Zeile bleibt", "Senkrecht"}
+    b = lines["Betrag: 99,00 Euro"]
+    assert b.size == pytest.approx(14) and b.bold and b.serif and not b.mono
+    assert b.color == pytest.approx((0.8, 0, 0), abs=0.01)
+    assert core.fallback_font_code(b) == "tibo"
+    assert core.fallback_font_code(lines["Senkrecht"]) == "cour"
+    assert core.fallback_font_code(lines["Rechnung Nr. 12345"]) == "helv"
+    # Treffer per Punkt in Anzeige-Koordinaten
+    r = lines["Rechnung Nr. 12345"].rect
+    assert core.text_line_at(list(lines.values()), r.tl + (r.br - r.tl) * 0.5).text == "Rechnung Nr. 12345"
+    assert core.text_line_at(list(lines.values()), (5, 5)) is None
+
+
+@pytest.mark.parametrize("rotation", [0, 90])
+def test_replace_text_line(rotation):
+    doc = make_text_doc(rotation)
+    page = doc[0]
+    lines = {ln.text: ln for ln in core.text_lines(page)}
+    bg_before = page.get_pixmap(clip=fitz.Rect(350, 90, 395, 120) * page.rotation_matrix).pixel(5, 5)
+    assert core.replace_text_line(doc, lines["Betrag: 99,00 Euro"], "Betrag: 120,00 € (geändert)") == "tibo"
+    core.replace_text_line(doc, lines["Senkrecht"], "Senkrecht neu")
+    new = {ln.text: ln for ln in core.text_lines(doc[0])}
+    assert "Betrag: 99,00 Euro" not in new and "Senkrecht" not in new
+    assert {"Rechnung Nr. 12345", "Nächste Zeile bleibt", "Senkrecht neu"} <= set(new)
+    changed = new["Betrag: 120,00 € (geändert)"]
+    old = lines["Betrag: 99,00 Euro"]
+    assert changed.size == pytest.approx(14) and changed.bold and changed.serif
+    assert changed.color == pytest.approx((0.8, 0, 0), abs=0.01)
+    assert changed.origin.y == pytest.approx(old.origin.y, abs=0.1)
+    assert changed.origin.x == pytest.approx(old.origin.x, abs=0.1)
+    assert new["Senkrecht neu"].direction == (0, -1)
+    # Hintergrund (Grafik) bleibt erhalten
+    page = doc[0]
+    assert page.get_pixmap(clip=fitz.Rect(350, 90, 395, 120) * page.rotation_matrix).pixel(5, 5) == bg_before
+    assert bg_before != (255, 255, 255)
+
+
+def test_replace_text_line_empty_removes():
+    doc = make_text_doc()
+    line = next(ln for ln in core.text_lines(doc[0]) if ln.text.startswith("Rechnung"))
+    assert core.replace_text_line(doc, line, "  ") == "none"
+    assert not any(ln.text.startswith("Rechnung") for ln in core.text_lines(doc[0]))
+
+
+def test_font_key():
+    assert core.font_key("ABCDEF+Arial-BoldMT") == ("arial", True, False)
+    assert core.font_key("Arial,Bold") == core.font_key("Arial Bold") == ("arial", True, False)
+    assert core.font_key("TimesNewRomanPS-BoldItalicMT") == core.font_key("Times New Roman Bold Italic") \
+        == ("timesnewroman", True, True)
+    assert core.font_key("Calibri-Light") == core.font_key("Calibri Light") == ("calibrilight", False, False)
+    assert core.font_key("DejaVu Sans Book") == core.font_key("DejaVuSans") == ("dejavusans", False, False)
+
+
+def test_replace_text_line_uses_installed_font(monkeypatch):
+    ttf = next(iter(Path("/usr/share/fonts").rglob("DejaVuSans.ttf")), None) \
+        if Path("/usr/share/fonts").exists() else None
+    if ttf is None:
+        pytest.skip("keine TTF-Schrift vorhanden")
+    doc = fitz.open()
+    p = doc.new_page()
+    p.insert_font(fontname="dv", fontfile=str(ttf))
+    p.insert_text((72, 140), "Grüße aus Köln", fontname="dv", fontsize=11)
+    doc.subset_fonts()  # eingebettet nur als Teilmenge – wie in den meisten echten PDFs
+    doc = fitz.open("pdf", doc.tobytes())
+    line = core.text_lines(doc[0])[0]
+    monkeypatch.setattr(core, "_system_fonts", {("dejavusans", False, False): ttf})
+    assert core.replace_text_line(doc, line, "Köln grüßt Wien") == "system"
+    assert [ln.text for ln in core.text_lines(doc[0])] == ["Köln grüßt Wien"]
+    # ohne installierte Schrift: eingebauter Nachbau im selben Stil
+    doc2 = fitz.open("pdf", doc.tobytes())
+    monkeypatch.setattr(core, "_system_fonts", {})
+    assert core.replace_text_line(doc2, core.text_lines(doc2[0])[0], "Hallo") == "helv"

@@ -118,6 +118,8 @@ class MainWindow(QMainWindow):
         self.view.toolChanged.connect(self._on_tool_changed)
         self.view.overlaysChanged.connect(self._on_overlays_changed)
         self.view.finishRequested.connect(self.finish_fill)
+        self.view.editTextModeChanged.connect(self._on_edit_text_mode)
+        self.view.textLineEdited.connect(self._on_text_line_edited)
 
         self.thumbs = ThumbList(self)
         self.thumbs.setObjectName("thumbs")
@@ -211,6 +213,10 @@ class MainWindow(QMainWindow):
                         "Markierten Text kopieren (Text mit der Maus markieren)")
         self.a_select_all = A("Alles auswählen", self.view.select_all, QKeySequence.StandardKey.SelectAll,
                               "Den ganzen Text des Dokuments markieren")
+        self.a_edit_text = A("Text bearbeiten", self.toggle_edit_text, "Ctrl+Shift+E",
+                             "Vorhandenen Text im PDF ändern: auf eine Textzeile klicken, ändern, Enter")
+        self.a_edit_text.setCheckable(True)
+        self.a_edit_text.setIconText("Ändern")  # in der Gruppe „Text“ der Reiter
         self.a_find = A("Suchen …", self.show_search, QKeySequence.StandardKey.Find,
                         "Text im Dokument suchen (Strg+F)")
         self.a_find_next = A("Weitersuchen", lambda: self.find_step(1), "F3")
@@ -283,6 +289,8 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addActions([self.a_copy, self.a_select_all])
         m.addSeparator()
+        m.addAction(self.a_edit_text)
+        m.addSeparator()
         m.addActions([self.a_find, self.a_find_next, self.a_find_prev])
         m.addSeparator()
         m.addActions([self.a_delete, self.a_delete_range, self.a_rot_l, self.a_rot_r])
@@ -352,7 +360,8 @@ class MainWindow(QMainWindow):
                               self.a_rot_r, self.a_sign, self.a_zoom_in, self.a_zoom_out, self.a_fit_w,
                               self.a_fit_p, self.a_100, self.a_prev, self.a_next, self.a_first,
                               self.a_last, self.a_next_field, *self.tool_actions.values(), self.a_fill_done,
-                              self.a_find, self.a_find_next, self.a_find_prev, self.a_select_all]
+                              self.a_find, self.a_find_next, self.a_find_prev, self.a_select_all,
+                              self.a_edit_text]
 
     # Symbol je Aktion (Name aus icons.PATHS)
     def _icon_map(self) -> dict[QAction, str]:
@@ -372,7 +381,7 @@ class MainWindow(QMainWindow):
                 self.a_theme: "sun-moon", self.a_default: "pin", self.a_about: "info",
                 self.a_find: "search", self.a_find_next: "chevron-down", self.a_find_prev: "chevron-up",
                 self.a_update_check: "refresh-cw", self.a_update_auto: "search-check",
-                self.a_copy: "copy", self.a_select_all: "text-select"}
+                self.a_copy: "copy", self.a_select_all: "text-select", self.a_edit_text: "file-pen-line"}
 
     def _build_ribbon(self):
         r = self.ribbon = Ribbon(self)
@@ -425,6 +434,8 @@ class MainWindow(QMainWindow):
         g.small(self.a_rot_l)
         g.small(self.a_rot_r)
         g.finish()
+        g = r.add_group(tab, "Text")
+        g.big(self.a_edit_text)
         g = r.add_group(tab, "Ausfüllen")
         g.big(t["text"])
         g.big(t["check"])
@@ -650,6 +661,7 @@ class MainWindow(QMainWindow):
 
     def _set_document(self, doc: fitz.Document | None, path: Path | None, dirty=False):
         self.view.set_tool(None)
+        self.view.set_edit_text_mode(False)
         if self.doc is not None and self.doc is not doc:
             self.doc.close()
         self.doc = doc
@@ -1279,6 +1291,42 @@ class MainWindow(QMainWindow):
         nxt = next((i for i in idx if self.view.fields[i].page >= page), idx[0])
         self.view.go_to_page(self.view.fields[nxt].page)
         self.view.activate_field(nxt)
+
+    # ================================================================== Vorhandenen Text ändern
+    def toggle_edit_text(self):
+        if self.doc is None:
+            self.a_edit_text.setChecked(False)
+            return
+        if not self.view.edit_text_mode and self.view.overlays:
+            self.commit_overlays()  # Platzierte Elemente vorher fest übernehmen
+        self.view.set_edit_text_mode(not self.view.edit_text_mode)
+
+    def _on_edit_text_mode(self, on: bool):
+        self.a_edit_text.setChecked(on)
+        if on:
+            self.statusBar().showMessage(
+                "Text bearbeiten: auf eine Textzeile klicken, ändern und mit Enter übernehmen "
+                "(Esc verwirft). Esc oder erneut „Text bearbeiten“ beendet.")
+        else:
+            self.statusBar().clearMessage()
+
+    def _on_text_line_edited(self, line, text: str):
+        if self.doc is None or text == line.text:
+            return
+        self._push_undo()
+        try:
+            used = core.replace_text_line(self.doc, line, text)
+        except Exception as e:  # noqa: BLE001
+            self._undo.pop()
+            self._error("Der Text konnte nicht geändert werden.", e)
+            return
+        self._changed([line.page])
+        if used in ("original", "none"):
+            self.statusBar().showMessage("Text geändert. Rückgängig mit Strg+Z.", 6000)
+        else:
+            self.statusBar().showMessage(
+                "Text geändert. Die Originalschrift ist nicht vollständig eingebettet, daher wurde eine "
+                "ähnliche Schrift verwendet. Rückgängig mit Strg+Z.", 10000)
 
     def toggle_tool(self, tool: str):
         if self.doc is None:
