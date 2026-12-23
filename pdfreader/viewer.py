@@ -449,6 +449,64 @@ class _FieldCombo(QComboBox):
             QTimer.singleShot(0, lambda: self._view.close_editor(True, editor=self))
 
 
+class RedactMarkItem(QGraphicsItem):
+    """Zum Schwärzen markierte Fläche (rot umrandet) – verschiebbar und an der Ecke größenveränderbar.
+
+    Erst „Schwärzen anwenden“ entfernt den Inhalt darunter. Größe in PDF-Punkten, lokal in Pixeln."""
+
+    kind = "redact"
+    BORDER = QColor("#d93025")
+    FILL = QColor(217, 48, 37, 60)
+
+    def __init__(self, size_pt: tuple[float, float], zoom: float):
+        super().__init__()
+        self.w_pt, self.h_pt = size_pt
+        self.zoom = zoom
+        self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+                      | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
+        self.setCursor(QCursor(Qt.CursorShape.SizeAllCursor))
+        self.setZValue(85)
+        self.handle = _ResizeHandle(self)
+        self.handle.setVisible(False)
+        self._update_handle()
+        self.setToolTip("Wird geschwärzt – erst mit „Schwärzen anwenden“ endgültig")
+
+    def boundingRect(self) -> QRectF:
+        return QRectF(0, 0, self.w_pt * self.zoom, self.h_pt * self.zoom)
+
+    def set_zoom(self, zoom: float) -> None:
+        self.prepareGeometryChange()
+        self.zoom = zoom
+        self._update_handle()
+
+    def set_size_pt(self, w: float, h: float) -> None:
+        self.prepareGeometryChange()
+        self.w_pt, self.h_pt = max(0.0, w), max(0.0, h)
+        self._update_handle()
+        self.update()
+
+    def _update_handle(self) -> None:
+        self.handle.setPos(self.w_pt * self.zoom, self.h_pt * self.zoom)
+
+    def handle_dragged(self, scene_pos: QPointF) -> None:
+        d = scene_pos - self.scenePos()
+        self.set_size_pt(max(3.0, d.x() / self.zoom), max(3.0, d.y() / self.zoom))
+
+    def itemChange(self, change, value):
+        if change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
+            self.handle.setVisible(bool(value))
+        return super().itemChange(change, value)
+
+    def paint(self, painter: QPainter, option, widget=None):
+        pen = QPen(self.BORDER, 2)
+        pen.setCosmetic(True)
+        if self.isSelected():
+            pen.setStyle(Qt.PenStyle.DashLine)
+        painter.setPen(pen)
+        painter.setBrush(self.FILL)
+        painter.drawRect(self.boundingRect())
+
+
 class PdfView(QGraphicsView):
     currentPageChanged = Signal(int)
     zoomChanged = Signal(float)
@@ -459,6 +517,8 @@ class PdfView(QGraphicsView):
     overlaysChanged = Signal(int)  # Anzahl noch nicht fest eingefügter Elemente
     finishRequested = Signal()  # Enter: alles fest übernehmen
     selectionChanged = Signal(bool)  # Text markiert ja/nein
+    redactMarksChanged = Signal(int)  # Anzahl der zum Schwärzen markierten Flächen
+    redactModeChanged = Signal(bool)
 
     TOOLS = ("text", *core.SYMBOLS, "signature")
 
@@ -466,6 +526,7 @@ class PdfView(QGraphicsView):
         super().__init__(parent)
         self.setScene(QGraphicsScene(self))
         self.setBackgroundBrush(QColor("#5f6368"))
+        self.page_border = QColor("#3c4043")
         self.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         self.setDragMode(QGraphicsView.DragMode.NoDrag)
         self.setRenderHints(QPainter.RenderHint.SmoothPixmapTransform | QPainter.RenderHint.Antialiasing)
@@ -497,6 +558,12 @@ class PdfView(QGraphicsView):
         self.signature_width = 160.0
         self._ghost: QGraphicsItem | None = None  # Vorschau am Mauszeiger
 
+        # Zum Schwärzen markierte Flächen (bleiben, bis sie angewendet oder entfernt werden)
+        self.redact_marks: list[RedactMarkItem] = []
+        self.redacting = False  # Werkzeug „Bereich schwärzen“: Rechteck aufziehen
+        self._redact_drag: tuple[RedactMarkItem, QPointF] | None = None
+        self._page_geo: list[tuple[int, fitz.Matrix]] = []  # je Seite beim Aufbau: xref, Drehung zurück
+
         # Suchtreffer (gelb), der aktuelle orange
         self.search_hits: list[core.SearchHit] = []
         self.search_index = -1
@@ -523,6 +590,9 @@ class PdfView(QGraphicsView):
         page = self._current if keep_position else 0
         self.close_editor(False)
         self.clear_overlays()
+        if not keep_position:
+            self.set_redacting(False)
+            self.clear_redact_marks()
         self._set_selection(None, None, redraw=False)
         self.doc = doc
         self.fields = core.form_fields(doc) if doc is not None else []
@@ -547,8 +617,9 @@ class PdfView(QGraphicsView):
         self.close_editor(True)
         self._remove_ghost()
         ov_states = [self._scene_rect_to_page(it.sceneBoundingRect()) for it in self.overlays]
+        mark_states = self._mark_states()
         scene = self.scene()
-        for it in self.overlays:
+        for it in self.overlays + self.redact_marks:
             scene.removeItem(it)
         # Python-Verweise vor scene.clear() lösen, sonst können sie auf gelöschte Qt-Objekte zeigen
         self._field_items = []
@@ -558,12 +629,14 @@ class PdfView(QGraphicsView):
         scene.clear()
         if self.doc is None:
             scene.setSceneRect(QRectF())
+            self._page_geo = []
+            self._restore_marks([])
             return
         y = PAGE_GAP
         max_w = 0.0
         for page in self.doc:
             w, h = page.rect.width * self.zoom, page.rect.height * self.zoom
-            bg = scene.addRect(QRectF(-w / 2, y, w, h), QPen(QColor("#3c4043")), QBrush(Qt.GlobalColor.white))
+            bg = scene.addRect(QRectF(-w / 2, y, w, h), QPen(self.page_border), QBrush(Qt.GlobalColor.white))
             pix = QGraphicsPixmapItem(bg)
             pix.setPos(-w / 2, y)
             pix.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
@@ -579,10 +652,19 @@ class PdfView(QGraphicsView):
             it.set_zoom(self.zoom)
             if st:
                 self._place_overlay(it, st[0], fitz.Point(st[1].x0, st[1].y0))
+        self._page_geo = [(p.xref, fitz.Matrix(p.derotation_matrix)) for p in self.doc]
+        self._restore_marks(mark_states)
         self._build_field_items()
         self._draw_search()
         self._draw_selection()
         self._render_timer.start()
+
+    def set_colors(self, canvas: QColor, page_border: QColor) -> None:
+        """Farben hinter und um die Seiten (für helles und dunkles Design)."""
+        self.setBackgroundBrush(canvas)
+        self.page_border = QColor(page_border)
+        for bg in self._bg_items:
+            bg.setPen(QPen(self.page_border))
 
     def page_scene_rect(self, index: int) -> QRectF:
         return self._bg_items[index].rect()
@@ -875,6 +957,8 @@ class PdfView(QGraphicsView):
             raise ValueError(tool)
         if tool == self.tool:
             return
+        if tool is not None:
+            self.set_redacting(False)
         self.tool = tool
         self._remove_ghost()
         self._ibeam = False
@@ -992,6 +1076,15 @@ class PdfView(QGraphicsView):
         super().leaveEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self._redact_drag is not None:
+            vp = event.position().toPoint()
+            self._autoscroll(vp)
+            self._redact_move(self.mapToScene(vp))
+            event.accept()
+            return
+        if self.redacting:
+            super().mouseMoveEvent(event)
+            return
         if self.tool:
             self._update_ghost(self.mapToScene(event.position().toPoint()))
         elif self._selecting:
@@ -1076,6 +1169,173 @@ class PdfView(QGraphicsView):
                                    color=(c.redF(), c.greenF(), c.blueF())))
         self.clear_overlays()
         return result
+
+    # ------------------------------------------------------------------ Schwärzen (Markierungen)
+    def set_redacting(self, on: bool) -> None:
+        """Werkzeug „Bereich schwärzen“: Rechteck aufziehen oder auf ein Wort klicken."""
+        on = bool(on) and self.doc is not None
+        if on == self.redacting:
+            return
+        if on:
+            self.set_tool(None)
+            self.clear_selection()
+        self.redacting = on
+        self._ibeam = False
+        self.viewport().setCursor(Qt.CursorShape.CrossCursor if on else Qt.CursorShape.ArrowCursor)
+        self.redactModeChanged.emit(on)
+
+    def add_redact_mark(self, page: int, rect: fitz.Rect, select: bool = False) -> RedactMarkItem | None:
+        """Fläche (PDF-Punkte der angezeigten Seite) zum Schwärzen markieren."""
+        if self.doc is None or not (0 <= page < len(self._bg_items)):
+            return None
+        r = fitz.Rect(rect)
+        r.normalize()
+        r &= fitz.Rect(0, 0, self.page_scene_rect(page).width() / self.zoom,
+                       self.page_scene_rect(page).height() / self.zoom)
+        if r.is_empty:
+            return None
+        item = RedactMarkItem((r.width, r.height), self.zoom)
+        self.scene().addItem(item)
+        self._place_overlay(item, page, fitz.Point(r.x0, r.y0))
+        self.redact_marks.append(item)
+        if select:
+            self.scene().clearSelection()
+            item.setSelected(True)
+        self.redactMarksChanged.emit(len(self.redact_marks))
+        return item
+
+    def add_redact_marks(self, areas) -> int:
+        """Mehrere Flächen [(Seite, Rechteck)] markieren; liefert die Anzahl."""
+        n = 0
+        self.blockSignals(True)
+        try:
+            for page, rect in areas:
+                n += self.add_redact_mark(page, rect) is not None
+        finally:
+            self.blockSignals(False)
+        self.redactMarksChanged.emit(len(self.redact_marks))
+        return n
+
+    def mark_selection_for_redaction(self) -> int:
+        """Markierten Text zum Schwärzen vormerken und die Textmarkierung aufheben."""
+        from . import redaction
+        areas = []
+        for page, start, end in self.selection_ranges():
+            areas += redaction.text_areas(self.page_text(page), page, start, end)
+        n = self.add_redact_marks(areas)
+        if n:
+            self.clear_selection()
+        return n
+
+    def redact_areas(self) -> list[tuple[int, fitz.Rect]]:
+        """Alle markierten Flächen als [(Seite, Rechteck in PDF-Punkten der angezeigten Seite)]."""
+        out = []
+        for it in self.redact_marks:
+            z = it.zoom
+            st = self._scene_rect_to_page(QRectF(it.scenePos().x(), it.scenePos().y(), it.w_pt * z, it.h_pt * z))
+            if st is not None:
+                out.append(st)
+        return out
+
+    def remove_redact_mark(self, item: RedactMarkItem) -> None:
+        if item in self.redact_marks:
+            self.redact_marks.remove(item)
+            if item.scene() is not None:
+                self.scene().removeItem(item)
+            self.redactMarksChanged.emit(len(self.redact_marks))
+
+    def remove_selected_redact_marks(self) -> bool:
+        sel = [it for it in self.redact_marks if it.isSelected()]
+        for it in sel:
+            self.remove_redact_mark(it)
+        return bool(sel)
+
+    def clear_redact_marks(self) -> None:
+        had = bool(self.redact_marks)
+        for it in self.redact_marks:
+            if it.scene() is not None:
+                self.scene().removeItem(it)
+        self.redact_marks = []
+        self._redact_drag = None
+        if had:
+            self.redactMarksChanged.emit(0)
+
+    def _mark_states(self) -> list[tuple[int, fitz.Rect]]:
+        """Markierungen seitenunabhängig merken: (xref der Seite, Rechteck ungedreht).
+
+        So bleiben sie nach Drehen, Löschen oder Umsortieren von Seiten an der richtigen Stelle."""
+        out = []
+        for page, rect in self.redact_areas():
+            if page < len(self._page_geo):
+                xref, derot = self._page_geo[page]
+                r = rect * derot
+                r.normalize()
+                out.append((xref, r))
+        return out
+
+    def _restore_marks(self, states: list[tuple[int, fitz.Rect]]) -> None:
+        old = self.redact_marks
+        self.redact_marks = []
+        self._redact_drag = None
+        index = {xref: i for i, (xref, _m) in enumerate(self._page_geo)}
+        for xref, r in states:
+            i = index.get(xref)
+            if i is None:
+                continue  # Seite gelöscht
+            rect = r * self.doc[i].rotation_matrix
+            rect.normalize()
+            item = RedactMarkItem((rect.width, rect.height), self.zoom)
+            self.scene().addItem(item)
+            self._place_overlay(item, i, fitz.Point(rect.x0, rect.y0))
+            self.redact_marks.append(item)
+        if len(self.redact_marks) != len(old):
+            self.redactMarksChanged.emit(len(self.redact_marks))
+
+    def _redact_press(self, scene_pos: QPointF) -> bool:
+        page = self.page_at(scene_pos)
+        if page is None:
+            return False
+        self.scene().clearSelection()
+        item = RedactMarkItem((0, 0), self.zoom)
+        item.setPos(scene_pos)
+        self.scene().addItem(item)
+        self._redact_drag = (item, scene_pos)
+        return True
+
+    def _redact_move(self, scene_pos: QPointF) -> None:
+        item, start = self._redact_drag
+        page = self.page_at(start)
+        pr = self.page_scene_rect(page) if page is not None else None
+        if pr is not None:  # auf der Seite bleiben
+            scene_pos = QPointF(min(max(scene_pos.x(), pr.left()), pr.right()),
+                                min(max(scene_pos.y(), pr.top()), pr.bottom()))
+        x0, x1 = sorted((start.x(), scene_pos.x()))
+        y0, y1 = sorted((start.y(), scene_pos.y()))
+        item.setPos(x0, y0)
+        item.set_size_pt((x1 - x0) / self.zoom, (y1 - y0) / self.zoom)
+
+    def _redact_release(self, scene_pos: QPointF) -> None:
+        self._redact_move(scene_pos)
+        item, start = self._redact_drag
+        self._redact_drag = None
+        if item.scene() is not None:
+            self.scene().removeItem(item)
+        page = self.page_at(start)
+        if page is None:
+            return
+        if item.w_pt >= 3 and item.h_pt >= 3:
+            st = self._scene_rect_to_page(QRectF(item.pos().x(), item.pos().y(),
+                                                 item.w_pt * self.zoom, item.h_pt * self.zoom))
+            if st is not None:
+                self.add_redact_mark(st[0], st[1], select=True)
+            return
+        # einfacher Klick: das Wort darunter markieren
+        from . import redaction
+        pt = self.page_text(page)
+        idx = core.char_at(pt, self._page_point(start, page), snap=False)
+        if idx is not None:
+            a, b = core.word_bounds(pt, idx)
+            self.add_redact_marks(redaction.text_areas(pt, page, a, b))
 
     # ------------------------------------------------------------------ Suche
     SEARCH_COLOR = QColor(255, 213, 0, 90)
@@ -1301,17 +1561,32 @@ class PdfView(QGraphicsView):
             sb.setValue(sb.value() + 30)
 
     def contextMenuEvent(self, event):
+        from PySide6.QtWidgets import QMenu
+        under = self.itemAt(event.pos())
+        while under is not None and not isinstance(under, RedactMarkItem):
+            under = under.parentItem()
+        if under is not None:
+            m = QMenu(self)
+            a_remove = m.addAction("Markierung entfernen")
+            if m.exec(event.globalPos()) is a_remove:
+                self.remove_redact_mark(under)
+            event.accept()
+            return
         if self.tool is None and self.doc is not None and not self._blocks_selection(self.itemAt(event.pos())):
-            from PySide6.QtWidgets import QMenu
             m = QMenu(self)
             a_copy = m.addAction("Kopieren")
             a_copy.setEnabled(self.has_selection())
             a_all = m.addAction("Alles auswählen")
+            m.addSeparator()
+            a_redact = m.addAction("Zum Schwärzen markieren")
+            a_redact.setEnabled(self.has_selection())
             chosen = m.exec(event.globalPos())
             if chosen is a_copy:
                 self.copy_selection()
             elif chosen is a_all:
                 self.select_all()
+            elif chosen is a_redact:
+                self.mark_selection_for_redaction()
             event.accept()
             return
         super().contextMenuEvent(event)
@@ -1319,7 +1594,7 @@ class PdfView(QGraphicsView):
     # ------------------------------------------------------------------ Maus & Tastatur
     def _is_own_item(self, item: QGraphicsItem | None) -> bool:
         while item is not None:
-            if item in self.overlays or item is self._editor_proxy:
+            if item in self.overlays or item in self.redact_marks or item is self._editor_proxy:
                 return True
             item = item.parentItem()
         return False
@@ -1327,6 +1602,12 @@ class PdfView(QGraphicsView):
     def mousePressEvent(self, event):
         if self._ghost is not None:
             self._ghost.hide()
+        if (event.button() == Qt.MouseButton.LeftButton and self.redacting and self.doc is not None
+                and not self._is_own_item(self.itemAt(event.position().toPoint()))):
+            self.close_editor(True)
+            if self._redact_press(self.mapToScene(event.position().toPoint())):
+                event.accept()
+                return
         if (event.button() == Qt.MouseButton.LeftButton and self.tool and self.doc is not None
                 and not self._is_own_item(self.itemAt(event.position().toPoint()))):
             sp = self.mapToScene(event.position().toPoint())
@@ -1365,7 +1646,8 @@ class PdfView(QGraphicsView):
         super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event):
-        if (event.button() == Qt.MouseButton.LeftButton and self.tool is None and self.doc is not None
+        if (event.button() == Qt.MouseButton.LeftButton and self.tool is None and not self.redacting
+                and self.doc is not None
                 and not self._blocks_selection(self.itemAt(event.position().toPoint()))):
             self.select_word_at(self.mapToScene(event.position().toPoint()))
             self._selecting = False
@@ -1374,6 +1656,10 @@ class PdfView(QGraphicsView):
         super().mouseDoubleClickEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if self._redact_drag is not None and event.button() == Qt.MouseButton.LeftButton:
+            self._redact_release(self.mapToScene(event.position().toPoint()))
+            event.accept()
+            return
         if self._selecting and event.button() == Qt.MouseButton.LeftButton:
             self._selecting = False
             if self._sel_anchor == self._sel_end:
@@ -1402,6 +1688,8 @@ class PdfView(QGraphicsView):
         if event.key() == Qt.Key.Key_Escape and not self.editing_text():
             if self.tool:
                 self.set_tool(None)
+            elif self.redacting:
+                self.set_redacting(False)
             else:
                 self.scene().clearSelection()
                 self.clear_selection()
@@ -1412,7 +1700,7 @@ class PdfView(QGraphicsView):
             event.accept()
             return
         if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and not self.editing_text():
-            if self.remove_selected_overlays():
+            if self.remove_selected_overlays() | self.remove_selected_redact_marks():
                 event.accept()
                 return
         super().keyPressEvent(event)

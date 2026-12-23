@@ -17,21 +17,29 @@ Schlanker PDF-Reader und -Editor für Windows und macOS – als Ersatz für Adob
 - **Dateien einfügen** (Strg+I): PDFs/Bilder hinter der aktuellen Seite in das offene Dokument einfügen.
 - **Seiten bearbeiten**: Seiten in der Seitenleiste markieren (Strg/Umschalt-Klick) und löschen (Entf), drehen,
   per Drag & Drop umsortieren. Alles mit **Rückgängig** (Strg+Z).
+- **Oberfläche mit Reitern** (Datei, Start, Seiten, Ausfüllen & Unterschreiben, Ansicht) und
+  **hellem oder dunklem Design**; standardmäßig wie im System eingestellt, umschaltbar über das Symbol oben rechts
+  oder *Ansicht → Design*.
 - **Aufteilen**: markierte Seiten oder einen Bereich wie `1-3, 5` als neue PDF speichern (Strg+E) oder das ganze
   Dokument in Einzelseiten aufteilen.
 - **Formulare ausfüllen**: vorhandene Formularfelder sind blau hinterlegt – einfach hineinklicken.
   Textfelder, Kontrollkästchen, Optionsfelder und Auswahllisten; **Tab** springt zum nächsten Feld.
-- **Text und Symbole** (Menü *Ausfüllen*): Text überall auf der Seite (Strg+T), Haken (Strg+K),
+- **Text und Symbole** (Reiter *Ausfüllen & Unterschreiben*): Text überall auf der Seite (Strg+T), Haken (Strg+K),
   Kreuz (Strg+Umschalt+K), Punkt und Kreis. Werkzeug wählen, auf die Seite klicken – fertig.
 - **Unterschriften** (Strg+U): beliebig viele Unterschriften einmal anlegen – aus einem Bild (PNG/JPG, weißer
   Hintergrund wird auf Wunsch entfernt) oder mit der Maus gezeichnet. Sie bleiben gespeichert
   (`%LOCALAPPDATA%\PrivatePDF\PDFReader\Unterschriften`) und lassen sich über den Pfeil neben
-  *✍ Unterschrift*, die Auswahlliste in der Leiste oder *Unterschrift → Unterschriften verwalten …* wählen,
+  *Unterschrift*, die Auswahlliste in der Leiste oder *Ausfüllen & Unterschreiben → Verwalten …* wählen,
   umbenennen, sortieren und löschen. Die gewählte hängt als Vorschau am Mauszeiger, **jeder Klick setzt eine
   weitere** – auch verschiedene Unterschriften im selben Dokument. **Esc** beendet das Werkzeug.
 - Alles, was du setzt (Text, Symbole, Unterschrift), bleibt verschiebbar, über die blaue Ecke größenveränderbar
   und mit **Entf** löschbar, bis du **Fertig** klickst, **Enter** drückst oder speicherst. Danach mit Strg+S
   bzw. Strg+Umschalt+S speichern.
+- **Schwärzen** (Reiter *Schwärzen*): Stellen markieren – Rechteck aufziehen oder auf ein Wort klicken
+  (Strg+Umschalt+X), markierten Text per Rechtsklick, oder mit *Text suchen …* alle Fundstellen z. B. eines Namens
+  oder einer IBAN. Rote Markierungen lassen sich prüfen, verschieben und löschen. *Schwärzen anwenden* entfernt
+  den Inhalt darunter **endgültig aus der Datei** (Text, Bildpunkte, Grafiken, Formularfelder, Links) – nicht nur
+  überdeckt. Auf Wunsch auch versteckte Informationen (Autor, Titel, Metadaten, Anhänge, Skripte).
 
 - **Updates**: die App sucht beim Start nach neuen Versionen (abschaltbar unter *Hilfe*). Unter Windows
   (mit dem Installer installiert) aktualisiert ein Klick auf *Jetzt aktualisieren* alles automatisch,
@@ -89,6 +97,9 @@ Python · PySide6 (Qt) für die Oberfläche · PyMuPDF für alles rund um PDF ·
 pdfreader/core.py     PDF-Funktionen ohne Oberfläche (getestet)
 pdfreader/viewer.py   Seitenanzeige, Formularfelder, platzierbare Texte/Symbole/Unterschrift
 pdfreader/app.py      Hauptfenster, Menüs, Aktionen
+pdfreader/ribbon.py   Reiterleiste
+pdfreader/theme.py    Helles/dunkles Design (Palette + Stylesheet)
+pdfreader/icons.py    Symbole (Lucide, ISC-Lizenz)
 pdfreader/dialogs.py  Dialoge (Zusammenstellen, Seitenbereich)
 tests/                pytest-Tests
 ```
