@@ -10,6 +10,20 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionsnu
 
 ## [Unveröffentlicht]
 
+## [1.13.0] - 2026-12-23
+
+### Neu
+- **Schwärzen** wie in Acrobat (neuer Reiter *Schwärzen*): Stellen zuerst rot markieren – Rechteck aufziehen
+  oder auf ein Wort klicken (*Bereich*, Strg+Umschalt+X), markierten Text übernehmen (auch per Rechtsklick →
+  *Zum Schwärzen markieren*) oder mit *Text suchen …* alle Fundstellen eines Wortes im ganzen Dokument.
+  Markierungen lassen sich verschieben, in der Größe ändern und mit **Entf** löschen.
+- **Schwärzen anwenden** entfernt Text (auch unsichtbaren OCR-Text), Bildpunkte und Grafiken unter den
+  Markierungen endgültig aus der PDF und setzt schwarze Balken. Formularfelder, Kommentare und Links an diesen
+  Stellen werden mit gelöscht. Bis zum Speichern mit Strg+Z rückgängig.
+- **Versteckte Informationen entfernen**: Autor, Titel, Metadaten, angehängte Dateien und Skripte löschen –
+  einzeln oder gleich beim Schwärzen.
+- Wer mit noch nicht angewendeten Markierungen speichert, wird gefragt, ob vorher geschwärzt werden soll.
+
 ## [1.8.0] - 2026-12-23
 
 ### Neu

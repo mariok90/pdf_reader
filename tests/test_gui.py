@@ -582,10 +582,11 @@ def test_ribbon_and_theme(win, qapp):
     from pdfreader import theme
     # Reiter statt Werkzeugleiste; alle wichtigen Aktionen sind über die Reiter erreichbar
     tabs = [win.ribbon.tabs.tabText(i).replace("&&", "&") for i in range(win.ribbon.tabs.count())]
-    assert tabs == ["Datei", "Start", "Seiten", "Ausfüllen & Unterschreiben", "Ansicht"]
+    assert tabs[:4] == ["Datei", "Start", "Seiten", "Ausfüllen & Unterschreiben"] and tabs[-1] == "Ansicht"
+    assert "Schwärzen" in tabs
     on_ribbon = {b.defaultAction() for b in win.ribbon.all_buttons()}
     for a in (win.a_open, win.a_save, win.a_copy, win.a_select_all, win.a_merge, win.a_extract, win.a_split, win.a_sign,
-              win.a_fill_done, win.a_zoom_in, win.a_theme, *win.tool_actions.values()):
+              win.a_fill_done, win.a_zoom_in, win.a_theme, *win.tool_actions.values(), *win.redact.actions):
         assert a in on_ribbon and not a.icon().isNull()
     # Tastenkürzel funktionieren auch bei ausgeblendeter Menüleiste
     assert win.a_open in win.actions()
@@ -597,3 +598,106 @@ def test_ribbon_and_theme(win, qapp):
     assert win.theme is theme.LIGHT and qapp.palette().text().color().name() == theme.LIGHT.text
     win.set_theme_mode("system")
     assert win.theme in (theme.LIGHT, theme.DARK) and win.theme_actions["system"].isChecked()
+
+
+def test_redact_workflow(win, qapp, tmp_path, monkeypatch):
+    from pdfreader.viewer import RedactMarkItem
+    from tests.test_redaction import make_secret_pdf, word_rect
+    src = make_secret_pdf(tmp_path / "geheim.pdf")
+    assert win.open_path(str(src))
+    pump(qapp)
+    view = win.view
+    assert not win.redact.a_apply.isEnabled() and not win.redact.bar.isVisible()
+
+    # 1) Rechteck aufziehen
+    win.redact.a_tool.trigger()
+    assert view.redacting and win.redact.a_tool.isChecked() and win.redact.bar.isVisible()
+    view.go_to_page(0)
+    pump(qapp)
+    r = word_rect(win.doc[0], "GEHEIM4711")
+    tl = view.page_scene_rect(0).topLeft()
+    z = view.zoom
+    p0 = view.mapFromScene(tl.x() + (r.x0 - 2) * z, tl.y() + (r.y0 - 2) * z)
+    p1 = view.mapFromScene(tl.x() + (r.x1 + 2) * z, tl.y() + (r.y1 + 2) * z)
+    QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p0)
+    QTest.mouseMove(view.viewport(), p1)
+    QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p1)
+    assert len(view.redact_marks) == 1 and isinstance(view.redact_marks[0], RedactMarkItem)
+    page, area = view.redact_areas()[0]
+    assert page == 0 and area.contains(r)
+    assert win.redact.a_apply.isEnabled() and win.dirty
+    # Markierung übersteht Zoomen an derselben Stelle
+    view.set_zoom(view.zoom * 1.5)
+    assert len(view.redact_marks) == 1
+    assert abs(view.redact_areas()[0][1].x0 - area.x0) < 0.5
+    # Esc beendet das Werkzeug, die Markierung bleibt
+    QTest.keyClick(view, Qt.Key.Key_Escape)
+    assert not view.redacting and len(view.redact_marks) == 1 and win.redact.bar.isVisible()
+
+    # 2) Text suchen und schwärzen: Seite 2
+    assert win.redact.mark_query("geheim4711") == 2
+    assert len(view.redact_marks) == 3  # das Wort auf Seite 1 ist jetzt doppelt markiert – egal
+
+    # 3) Anwenden
+    assert win.redact.apply(ask=False)
+    assert view.redact_marks == [] and not win.redact.bar.isVisible()
+    assert all("GEHEIM4711" not in p.get_text() for p in win.doc)
+    assert "Kontonummer" in win.doc[0].get_text()
+    # rückgängig bringt den Text zurück (bis zum Speichern)
+    win.undo()
+    assert "GEHEIM4711" in win.doc[0].get_text()
+    assert win.redact.mark_query("GEHEIM4711") == 2
+    assert win.redact.apply(ask=False)
+
+    out = tmp_path / "geschwaerzt.pdf"
+    assert win._save_to(out)
+    assert all("GEHEIM4711" not in p.get_text() for p in fitz.open(out))
+
+
+def test_redact_click_word_selection_and_save_prompt(win, qapp, tmp_path, monkeypatch):
+    from tests.test_redaction import make_secret_pdf, word_rect
+    src = make_secret_pdf(tmp_path / "geheim.pdf")
+    assert win.open_path(str(src))
+    pump(qapp)
+    view = win.view
+    view.go_to_page(0)
+    pump(qapp)
+    # Klick auf ein Wort markiert genau dieses Wort
+    view.set_redacting(True)
+    r = word_rect(win.doc[0], "Kontonummer")
+    tl = view.page_scene_rect(0).topLeft()
+    vp = view.mapFromScene(tl.x() + (r.x0 + r.x1) / 2 * view.zoom, tl.y() + (r.y0 + r.y1) / 2 * view.zoom)
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, vp)
+    assert len(view.redact_marks) == 1
+    assert view.redact_areas()[0][1].contains(r)
+    # Entf löscht die markierte Markierung
+    view.redact_marks[0].setSelected(True)
+    QTest.keyClick(view, Qt.Key.Key_Delete)
+    assert view.redact_marks == []
+    view.set_redacting(False)
+
+    # markierter Text -> Schwärzungs-Markierung
+    pt = view.page_text(0)
+    start = pt.text.index("GEHEIM4711")
+    view._set_selection((0, start), (0, start + 10))
+    assert win.redact.a_selection.isEnabled()
+    win.redact.a_selection.trigger()
+    assert len(view.redact_marks) == 1 and not view.has_selection()
+
+    # Markierungen bleiben beim Drehen an der richtigen Stelle
+    before = view.redact_areas()[0][1]
+    win.rotate_selected(90)
+    assert len(view.redact_marks) == 1
+    after = view.redact_areas()[0][1]
+    assert abs(after.width - before.height) < 0.5 and abs(after.height - before.width) < 0.5
+
+    # Speichern mit offenen Markierungen fragt nach; "Schwärzen und speichern" schwärzt
+    def fake_exec(box):
+        box._clicked = box.buttons()[0]
+        return 0
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: box._clicked)
+    out = tmp_path / "x.pdf"
+    assert win._save_to(out)
+    assert view.redact_marks == []
+    assert "GEHEIM4711" not in fitz.open(out)[0].get_text()

@@ -35,6 +35,11 @@ Schlanker PDF-Reader und -Editor für Windows und macOS – als Ersatz für Adob
 - Alles, was du setzt (Text, Symbole, Unterschrift), bleibt verschiebbar, über die blaue Ecke größenveränderbar
   und mit **Entf** löschbar, bis du **Fertig** klickst, **Enter** drückst oder speicherst. Danach mit Strg+S
   bzw. Strg+Umschalt+S speichern.
+- **Schwärzen** (Reiter *Schwärzen*): Stellen markieren – Rechteck aufziehen oder auf ein Wort klicken
+  (Strg+Umschalt+X), markierten Text per Rechtsklick, oder mit *Text suchen …* alle Fundstellen z. B. eines Namens
+  oder einer IBAN. Rote Markierungen lassen sich prüfen, verschieben und löschen. *Schwärzen anwenden* entfernt
+  den Inhalt darunter **endgültig aus der Datei** (Text, Bildpunkte, Grafiken, Formularfelder, Links) – nicht nur
+  überdeckt. Auf Wunsch auch versteckte Informationen (Autor, Titel, Metadaten, Anhänge, Skripte).
 
 - **Updates**: die App sucht beim Start nach neuen Versionen (abschaltbar unter *Hilfe*). Unter Windows
   (mit dem Installer installiert) aktualisiert ein Klick auf *Jetzt aktualisieren* alles automatisch,

@@ -44,6 +44,7 @@ from .dialogs import (
     draw_new_signature,
     signature_icon,
 )
+from .redact_ui import RedactController
 from .ribbon import Ribbon
 from .searchbar import SearchBar
 from .updater import Updater
@@ -141,6 +142,7 @@ class MainWindow(QMainWindow):
         rl.setSpacing(0)
         rl.addWidget(self.search_bar)
         rl.addWidget(self.fill_bar)
+        rl.addWidget(self.redact.bar)
         rl.addWidget(self.view, 1)
 
         splitter = QSplitter(self)
@@ -302,6 +304,9 @@ class MainWindow(QMainWindow):
         self.sig_menu = mb.addMenu("&Unterschrift")
         self.sig_menu.aboutToShow.connect(self._fill_sig_menu)
         self._fill_sig_menu()
+
+        self.redact = RedactController(self)
+        self.redact.add_menu(mb)
 
         m = mb.addMenu("&Ansicht")
         self.view_menu = m
@@ -472,6 +477,8 @@ class MainWindow(QMainWindow):
         g = r.add_group(tab, "Abschließen")
         g.big(self.a_fill_done)
 
+        self.redact.add_ribbon_tab(r)
+
         tab = r.add_tab("Ansicht")
         g = r.add_group(tab, "Zoom")
         g.big(self.a_zoom_out)
@@ -515,6 +522,7 @@ class MainWindow(QMainWindow):
         accent = {self.a_save, self.a_sign, self.a_fill_done}
         for a, name in self._icon_map().items():
             a.setIcon(icons.icon(name, t.accent if a in accent else t.icon, t.disabled))
+        self.redact.apply_icons(t)
         self.ribbon.logo.setPixmap(icons.icon("file-text", t.accent).pixmap(QSize(22, 22)))
         self.view.set_colors(QColor(t.canvas), QColor(t.page_border))
 
@@ -624,6 +632,7 @@ class MainWindow(QMainWindow):
         for a in self._edit_actions:
             a.setEnabled(has)
         self.a_undo.setEnabled(bool(self._undo))
+        self.redact.update_enabled()
         name = self.path.name if self.path else ("Unbenannt" if has else "")
         star = " *" if self.dirty else ""
         self.setWindowTitle(f"{name}{star} – {APP_NAME}" if has else APP_NAME)
@@ -916,6 +925,8 @@ class MainWindow(QMainWindow):
 
     def _save_to(self, path: Path) -> bool:
         self.view.close_editor(True)
+        if not self.redact.before_save():
+            return False
         self.commit_overlays()
         try:
             core.save_pdf(self.doc, path)
